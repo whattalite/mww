@@ -293,7 +293,7 @@ public class AutoModerClient implements ClientModInitializer {
             dispatcher.register(ClientCommands.literal("automoder")
                     .executes(ctx -> {
                         Minecraft client = Minecraft.getInstance();
-                        client.execute(() -> client.setScreen(new AutoModerScreen()));
+                        client.execute(() -> client.setScreenAndShow(new AutoModerScreen()));
                         return 1;
                     })
                     .then(ClientCommands.literal("reg")
@@ -403,7 +403,7 @@ public class AutoModerClient implements ClientModInitializer {
             if (client.player == null) return;
 
             while (menuKey.consumeClick()) {
-                client.setScreen(new AutoModerScreen());
+                client.setScreenAndShow(new AutoModerScreen());
             }
 
             while (toggleKey.consumeClick()) {
@@ -867,8 +867,8 @@ public class AutoModerClient implements ClientModInitializer {
 
     static void info(String msg) {
         Minecraft client = Minecraft.getInstance();
-        if (client.gui != null) {
-            client.gui.getChat().addMessage(Component.literal("§8[§6AutoModer§8] §7" + msg));
+        if (client.player != null) {
+            client.player.displayClientMessage(Component.literal("§8[§6AutoModer§8] §7" + msg), false);
         }
     }
 
