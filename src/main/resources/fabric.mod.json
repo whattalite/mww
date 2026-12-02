@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "id": "automoder",
+  "version": "${version}",
+  "name": "AutoModer",
+  "description": "Автомодерация для режима Выживание",
+  "authors": [
+    "whattal1te"
+  ],
+  "contact": {},
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "com.automoder.AutoModerClient"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.18.0",
+    "minecraft": "~26.3",
+    "java": ">=25",
+    "fabric-api": "*"
+  }
+}
