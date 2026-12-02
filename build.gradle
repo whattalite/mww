@@ -3,11 +3,11 @@ plugins {
     id 'maven-publish'
 }
 
-version = project.version
-group = project.group
+version = project.version.toString()
+group = project.group.toString()
 
 base {
-    archivesName = project.archives_base_name
+    archivesName = project.archives_base_name.toString()
 }
 
 repositories {
@@ -21,10 +21,11 @@ dependencies {
 }
 
 processResources {
-    inputs.property "version", project.version
+    def modVer = project.version.toString()
+    inputs.property "version", modVer
 
     filesMatching("fabric.mod.json") {
-        expand "version": project.version
+        expand "version": modVer
     }
 }
 
