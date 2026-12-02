@@ -868,7 +868,7 @@ public class AutoModerClient implements ClientModInitializer {
     static void info(String msg) {
         Minecraft client = Minecraft.getInstance();
         if (client.player != null) {
-            client.player.displayClientMessage(Component.literal("§8[§6AutoModer§8] §7" + msg), false);
+            client.player.sendSystemMessage(Component.literal("§8[§6AutoModer§8] §7" + msg));
         }
     }
 
