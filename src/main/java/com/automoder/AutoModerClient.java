@@ -2683,7 +2683,7 @@ public class AutoModerClient implements ClientModInitializer {
 
             var active = new ArrayList();
             double maxScore = 0.0;
-            for (Map.Entry<String, Double> entry : track.scores.entrySet()) {
+            for (var entry : track.scores.entrySet()) {
                 double val = entry.getValue();
                 if (val >= 15.0) {
                     active.add(entry);
@@ -2694,13 +2694,16 @@ public class AutoModerClient implements ClientModInitializer {
             }
             if (active.isEmpty()) continue;
 
-            active.sort((a, b) -> Double.compare(b.getValue(), a.getValue()));
+            active.sort((a, b) -> Double.compare(
+                    ((Number) ((Map.Entry) b).getValue()).doubleValue(),
+                    ((Number) ((Map.Entry) a).getValue()).doubleValue()
+            ));
             StringBuilder sb = new StringBuilder();
             int limit = Math.min(4, active.size());
             for (int i = 0; i != limit; i++) {
                 if (i != 0) sb.append(" ");
-                Map.Entry<String, Double> e = active.get(i);
-                sb.append(e.getKey()).append(":").append(e.getValue().intValue()).append("%");
+                Map.Entry e = (Map.Entry) active.get(i);
+                sb.append(e.getKey()).append(":").append(((Number) e.getValue()).intValue()).append("%");
             }
             String label = sb.toString();
 
