@@ -476,9 +476,9 @@ public class AutoModerClient implements ClientModInitializer {
 
         boolean headerSeen = false;
         boolean foundValidAutoCase = false;
+        DonatorActionType victimActualWrongAction = null;
         boolean foundWordReasonManual = false;
         String manualWordReasonSnippet = "";
-        String mismatchDetails = null;
 
         PendingShistVerify(
                 String donatorNick,
@@ -547,6 +547,7 @@ public class AutoModerClient implements ClientModInitializer {
     private static PendingSpecialDonatorCheck pendingSpecialCheck = null;
     private static PendingShistVerify pendingShistVerify = null;
     private static PendingDonatorHistVerify pendingDonatorHistVerify = null;
+    private static final Queue<PendingDonatorHistVerify> donatorHistVerifyQueue = new ArrayDeque<>();
 
     private static long ignoreListParsingUntilMs = 0L;
     private static String lastListOffenseDate = null;
@@ -728,11 +729,21 @@ public class AutoModerClient implements ClientModInitializer {
                                                     })))))
             );
 
-            // Проверка аккаунта на передачу: /ipcheck <ник>
+            // Проверка аккаунта на передачу: /ipcheck <ник> и /ipcheck stop
             dispatcher.register(ClientCommands.literal("ipcheck")
-                    .then(ClientCommands.argument("nick", word())
+                    .then(ClientCommands.literal("stop")
                             .executes(ctx -> {
-                                startAccountIpCheck(getString(ctx, "nick").trim());
+                                stopAccountIpCheck();
+                                return 1;
+                            }))
+                    .then(ClientCommands.argument("target", word())
+                            .executes(ctx -> {
+                                String arg = getString(ctx, "target").trim();
+                                if (arg.equalsIgnoreCase("stop") || arg.equalsIgnoreCase("отмена")) {
+                                    stopAccountIpCheck();
+                                } else {
+                                    startAccountIpCheck(arg);
+                                }
                                 return 1;
                             })));
 
@@ -819,7 +830,7 @@ public class AutoModerClient implements ClientModInitializer {
     }
 
     // =========================================================================
-    // ПРОВЕРКА АККАУНТА НА ПЕРЕДАЧУ (/IPCHECK <НИК>)
+    // ПРОВЕРКА АККАУНТА НА ПЕРЕДАЧУ (/IPCHECK <НИК> И /IPCHECK STOP)
     // =========================================================================
 
     public static void startAccountIpCheck(String targetNick) {
@@ -829,9 +840,21 @@ public class AutoModerClient implements ClientModInitializer {
         pendingAccountIpCheck = new PendingAccountIpCheck(nick, System.currentTimeMillis() + 3200L);
         ignoreListParsingUntilMs = System.currentTimeMillis() + 3500L;
 
-        info("§b[IP-Check] §7Запускаю проверку аккаунта §e" + nick + " §7(поиск подозрительного входа ≥ 400 км)...");
+        info("§b[IP-Check] §7Запускаю проверку аккаунта §e" + nick + " §7(остановить: §e/ipcheck stop§7)...");
         enqueueCommand("alts " + nick);
         enqueueCommand("iphist " + nick);
+    }
+
+    public static void stopAccountIpCheck() {
+        PendingAccountIpCheck chk = pendingAccountIpCheck;
+        if (chk == null) {
+            info("§7[IP-Check] Активная проверка сейчас не запущена.");
+            return;
+        }
+        pendingAccountIpCheck = null;
+        ignoreListParsingUntilMs = 0L;
+        commandQueue.removeIf(cmd -> cmd.toLowerCase(Locale.ROOT).startsWith("iphist " + chk.targetNick.toLowerCase(Locale.ROOT)));
+        info("§e[IP-Check] §7Проверка аккаунта §e" + chk.targetNick + " §7принудительно остановлена (проверено стр.: §e" + chk.currentPage + "§7).");
     }
 
     private boolean handleAccountIpCheckChatLine(String raw, long now) {
@@ -1024,6 +1047,12 @@ public class AutoModerClient implements ClientModInitializer {
             info("§e[IP-Check] §7Не удалось получить список IP для §e" + chk.targetNick + "§7.");
         } else if (chk.mainGeo == null) {
             info("§e[IP-Check] §7Проверено стр.: §e" + chk.currentPage + "§7. Все найденные IP у §e" + chk.targetNick + " §7определились как VPN/хостинг.");
+            for (String ip : chk.ipOrder) {
+                IpGeoInfo g = geoCache.get(ip);
+                if (g != null) {
+                    info("§8  • §f" + ip + " §7— " + g.city() + ", " + g.country() + " §8[" + g.isp() + "]");
+                }
+            }
         } else {
             int mainCnt = chk.ipCounts.getOrDefault(chk.mainGeo.ip(), 1);
             info("§a[IP-Check] §7Проверено стр.: §e" + chk.currentPage + " §7(уникальных IP: §e" + chk.ipOrder.size() + "§7). Подозрительных входов (≥ 400 км) не найдено.");
@@ -1055,18 +1084,14 @@ public class AutoModerClient implements ClientModInitializer {
                         double lat = obj.has("lat") && !obj.get("lat").isJsonNull() ? obj.get("lat").getAsDouble() : 0.0;
                         double lon = obj.has("lon") && !obj.get("lon").isJsonNull() ? obj.get("lon").getAsDouble() : 0.0;
                         String isp = "";
-                        boolean hosting = false;
                         if (obj.has("asn") && obj.get("asn").isJsonObject()) {
                             JsonObject asn = obj.getAsJsonObject("asn");
                             if (asn.has("name") && !asn.get("name").isJsonNull()) {
                                 isp = asn.get("name").getAsString();
                             }
-                            if (asn.has("hosting") && !asn.get("hosting").isJsonNull()) {
-                                hosting = asn.get("hosting").getAsBoolean();
-                            }
                         }
                         if (lat != 0.0 || lon != 0.0) {
-                            IpGeoInfo res = new IpGeoInfo(ip, country, city, isp, lat, lon, hosting || isVpnIspName(isp), true);
+                            IpGeoInfo res = new IpGeoInfo(ip, country, city, isp, lat, lon, isVpnIspName(isp), true);
                             geoCache.put(ip, res);
                             return res;
                         }
@@ -1076,7 +1101,7 @@ public class AutoModerClient implements ClientModInitializer {
             }
 
             try {
-                String url = "http://ip-api.com/json/" + ip + "?lang=ru&fields=status,country,city,isp,as,lat,lon,proxy,hosting";
+                String url = "http://ip-api.com/json/" + ip + "?lang=ru&fields=status,country,city,isp,as,lat,lon,proxy,mobile";
                 HttpRequest req = HttpRequest.newBuilder(URI.create(url))
                         .timeout(Duration.ofSeconds(5))
                         .header("User-Agent", "AutoModer/1.0")
@@ -1093,8 +1118,8 @@ public class AutoModerClient implements ClientModInitializer {
                         double lat = obj.has("lat") ? obj.get("lat").getAsDouble() : 0.0;
                         double lon = obj.has("lon") ? obj.get("lon").getAsDouble() : 0.0;
                         boolean proxy = obj.has("proxy") && obj.get("proxy").getAsBoolean();
-                        boolean hosting = obj.has("hosting") && obj.get("hosting").getAsBoolean();
-                        boolean isVpn = proxy || hosting || isVpnIspName(isp + " " + as);
+                        boolean mobile = obj.has("mobile") && obj.get("mobile").getAsBoolean();
+                        boolean isVpn = !mobile && (proxy || isVpnIspName(isp + " " + as));
 
                         IpGeoInfo res = new IpGeoInfo(ip, country, city, isp, lat, lon, isVpn, true);
                         geoCache.put(ip, res);
@@ -1111,10 +1136,18 @@ public class AutoModerClient implements ClientModInitializer {
     private static boolean isVpnIspName(String isp) {
         if (isp == null || isp.isBlank()) return false;
         String s = isp.toLowerCase(Locale.ROOT);
-        return s.contains("vpn") || s.contains("proxy") || s.contains("hosting")
+        if (s.contains("rostelecom") || s.contains("mts") || s.contains("megafon")
+                || s.contains("beeline") || s.contains("vimpelcom") || s.contains("tele2")
+                || s.contains("t2 mobile") || s.contains("yota") || s.contains("er-telecom")
+                || s.contains("dom.ru") || s.contains("ttk") || s.contains("transtelecom")
+                || s.contains("kyivstar") || s.contains("vodafone") || s.contains("lifecell")
+                || s.contains("beltelecom") || s.contains("kazakhtelecom")) {
+            return false;
+        }
+        return s.contains("vpn") || s.contains("proxy")
                 || s.contains("ovh") || s.contains("hetzner") || s.contains("digitalocean")
-                || s.contains("amazon") || s.contains("aws") || s.contains("google cloud")
-                || s.contains("microsoft") || s.contains("azure") || s.contains("cloudflare")
+                || s.contains("amazon") || s.contains("google cloud")
+                || s.contains("microsoft azure") || s.contains("cloudflare")
                 || s.contains("mullvad") || s.contains("nordvpn") || s.contains("surfshark")
                 || s.contains("proton") || s.contains("vultr") || s.contains("linode")
                 || s.contains("contabo") || s.contains("aeza") || s.contains("selectel")
@@ -1312,6 +1345,13 @@ public class AutoModerClient implements ClientModInitializer {
 
             if (pendingDonatorHistVerify != null && now >= pendingDonatorHistVerify.deadlineMs) {
                 finalizeDonatorHistVerify();
+            }
+
+            if (pendingDonatorHistVerify == null && !donatorHistVerifyQueue.isEmpty()) {
+                PendingDonatorHistVerify nextHist = donatorHistVerifyQueue.poll();
+                if (nextHist != null) {
+                    launchDonatorHistVerificationNow(nextHist, now);
+                }
             }
 
             if (activePassiveScan53 != null && now >= activePassiveScan53.deadlineMs) {
@@ -1630,13 +1670,6 @@ public class AutoModerClient implements ClientModInitializer {
             return false;
         }
 
-        boolean isFromPunishmentList = lower.contains("[активен]")
-                || lower.contains("[истек]")
-                || lower.contains("[отменено]")
-                || lower.contains("список наказаний")
-                || Pattern.compile("(?:^|\\s)#\\d+\\s+").matcher(singleLine).find()
-                || Pattern.compile("(?:^|\\s)-\\s+[" + NICK_CHARS + "]{2,24}\\s+(?:забанен|замучен|кикнут|предупрежд)").matcher(lower).find();
-
         String victimNick = null;
         String issuerNick = null;
         String role = null;
@@ -1679,20 +1712,6 @@ public class AutoModerClient implements ClientModInitializer {
         }
 
         String port = extractServerPort(singleLine);
-        String portSuffix = (port != null && !port.isEmpty()) ? " server:" + port : "";
-
-        if (!isFromPunishmentList) {
-            markAutoDonatorHandled(issuerNick, victimNick, now);
-            String banCmd = "ban " + issuerNick + " " + actionType.duration + " " + actionType.ruleCode + portSuffix;
-
-            info("§c[Чат-Буфер] §e" + issuerNick + " §7(" + actionType.name() + " → §e" + victimNick + "§7) → §c/" + banCmd);
-            incrementBanStat();
-            recordActionLog(issuerNick, actionType.ruleCode, "/" + banCmd);
-            enqueueCommand(banCmd);
-            enqueueRevokePunishment(victimNick, actionType, port);
-            return true;
-        }
-
         String reason = "";
         Matcher quotedReasonM = Pattern.compile("(?:Причина|по\\s+причине)\\s*:?\\s*'([^']*)'", Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE).matcher(singleLine);
         if (quotedReasonM.find()) {
@@ -1708,7 +1727,7 @@ public class AutoModerClient implements ClientModInitializer {
         LocalDateTime offenseDateTime = extractPunishDateTime(singleLine);
         boolean alreadyRevoked = lower.contains("[отменено]") || lower.contains("[истек]");
 
-        info("§b[Лист-Буфер] §7Проверяю запись из листа от §e" + issuerNick + " §7(" + actionType.name() + " → §e" + victimNick + "§7, причина: «§f" + (reason.isEmpty() ? "не указана" : reason) + "§7»)...");
+        info("§b[Буфер-Дон] §7Проверяю причину наказания от §e" + issuerNick + " §7(" + actionType.name() + " → §e" + victimNick + "§7, причина: «§f" + (reason.isEmpty() ? "не указана" : reason) + "§7»)...");
 
         markAutoDonatorHandled(issuerNick, victimNick, now);
         lastListOffenseDate = offenseDate;
@@ -1724,7 +1743,7 @@ public class AutoModerClient implements ClientModInitializer {
         lastListAlreadyRevoked = false;
 
         if (!violationDetected) {
-            info("§a[Лист-Буфер] §7Нарушений в записи от §e" + issuerNick + " §7не обнаружено.");
+            info("§a[Буфер-Дон] §7Причина у §e" + issuerNick + " §7корректна — наказание не требуется.");
         }
         return true;
     }
@@ -1836,8 +1855,7 @@ public class AutoModerClient implements ClientModInitializer {
         if (victimNick == null || issuerNick == null || actionType == null) {
             return false;
         }
-        if (role == null || !role.toLowerCase(Locale.ROOT).startsWith("донат")
-                || isSystemOrStaffIssuer(role, issuerNick) || isIgnoredTestNick(victimNick)) {
+        if (isSystemOrStaffIssuer(role, issuerNick) || isIgnoredTestNick(victimNick)) {
             return false;
         }
         if (isRecentlyAutoDonatorHandled(issuerNick, victimNick, now)) {
@@ -1903,7 +1921,7 @@ public class AutoModerClient implements ClientModInitializer {
             boolean fromClipboard
     ) {
         String reason = cleanReasonText(rawReason);
-        String prefix = fromClipboard ? "§b[Лист-Буфер]" : "§e[Авто-Дон]";
+        String prefix = fromClipboard ? "§b[Буфер-Дон]" : "§e[Авто-Дон]";
 
         Matcher rule512M = DONATOR_PUNISH_RULE_PATTERN.matcher(reason);
         if (rule512M.find()) {
@@ -1980,7 +1998,7 @@ public class AutoModerClient implements ClientModInitializer {
             hasRuleNumber = true;
             String code = rm.group(1);
             if (actionType.isRuleForbidden(code)) {
-                startDonatorHistVerification(donatorNick, victimNick, actionType, null, "неверный тип наказания для " + code, targetPort, resolvedDate, resolvedDateTime, alreadyRevoked, now);
+                startDonatorHistVerification(donatorNick, victimNick, actionType, null, "запрещённый пункт " + code + " для " + actionType.name(), targetPort, resolvedDate, resolvedDateTime, alreadyRevoked, now);
                 return true;
             }
         }
@@ -2093,11 +2111,11 @@ public class AutoModerClient implements ClientModInitializer {
             if (victimViolated) {
                 if (victimIssuedAction.ruleCode.equals(s.issuedRule512_515)) {
                     s.foundValidAutoCase = true;
-                } else {
-                    s.mismatchDetails = "игрок выдал " + victimIssuedAction.name() + " (нужно " + victimIssuedAction.ruleCode + ", а выдано " + s.issuedRule512_515 + ")";
                 }
-            } else if (!s.foundValidAutoCase) {
-                s.mismatchDetails = "наказание в /shist " + s.victimNick + " («" + victimReason + "») было корректным";
+                if (s.victimActualWrongAction == null
+                        || victimIssuedAction.ordinal() < s.victimActualWrongAction.ordinal()) {
+                    s.victimActualWrongAction = victimIssuedAction;
+                }
             }
             return true;
         }
@@ -2115,25 +2133,55 @@ public class AutoModerClient implements ClientModInitializer {
             return;
         }
 
-        if (s.foundValidAutoCase) {
-            info("§a[Авто-Дон] §7По /shist §e" + s.victimNick + " §7действительно нарушил — §e" + s.donatorNick + " §7выдал §e" + s.issuedRule512_515 + " §7корректно.");
+        String portSuffix = (s.targetPort != null && !s.targetPort.isEmpty()) ? " server:" + s.targetPort : "";
+
+        // Сценарий 1: Жертва действительно выдавала некорректное наказание
+        if (s.victimActualWrongAction != null) {
+            DonatorActionType realViolation = s.victimActualWrongAction;
+
+            if (s.foundValidAutoCase) {
+                info("§a[Авто-Дон] §7По /shist §e" + s.victimNick + " §7действительно нарушил — §e" + s.donatorNick + " §7выдал §e" + s.issuedRule512_515 + " §7корректно.");
+                return;
+            }
+
+            info("§e[Авто-Дон] §7Игрок §e" + s.victimNick + " §7действительно нарушил (§c" + realViolation.ruleCode
+                    + "§7), но §e" + s.donatorNick + " §7указал §e" + s.issuedRule512_515
+                    + "§7. Донатера не трогаю, перебаниваю §e" + s.victimNick + " §7на §c" + realViolation.duration + " " + realViolation.ruleCode + "§7.");
+
+            if (!s.victimAlreadyRevoked) {
+                enqueueRevokePunishment(s.victimNick, s.actionType, s.targetPort);
+            }
+
+            String rebanCmd = "ban " + s.victimNick + " " + realViolation.duration + " " + realViolation.ruleCode + portSuffix;
+            incrementBanStat();
+            recordActionLog(s.victimNick, realViolation.ruleCode + " (перебан)", "/" + rebanCmd);
+            enqueueCommand(rebanCmd);
             return;
         }
 
-        String details = (s.mismatchDetails != null)
-                ? s.mismatchDetails
-                : "в /shist " + s.victimNick + " не найдено некорректных выдач за " + s.offenseDate;
+        // Сценарий 2: У жертвы в /shist вообще не было нарушений — перебаниваем обоих
+        info("§c[Авто-Дон] §7В /shist §e" + s.victimNick + " §7нарушений не найдено — перебаниваю обоих (§e"
+                + s.donatorNick + " §7и §e" + s.victimNick + "§7)!");
+
+        if (!s.victimAlreadyRevoked) {
+            enqueueRevokePunishment(s.victimNick, s.actionType, s.targetPort);
+        }
+
+        String rebanVictimCmd = "ban " + s.victimNick + " " + s.actionType.duration + " " + s.issuedRule512_515 + portSuffix;
+        incrementBanStat();
+        recordActionLog(s.victimNick, s.issuedRule512_515 + " (перебан)", "/" + rebanVictimCmd);
+        enqueueCommand(rebanVictimCmd);
 
         startDonatorHistVerification(
                 s.donatorNick,
                 s.victimNick,
                 s.actionType,
                 null,
-                details,
+                "в /shist " + s.victimNick + " не найдено нарушений за " + s.offenseDate,
                 s.targetPort,
                 s.offenseDate,
                 s.offenseDateTime,
-                s.victimAlreadyRevoked,
+                true,
                 now
         );
     }
@@ -2229,9 +2277,6 @@ public class AutoModerClient implements ClientModInitializer {
             boolean victimAlreadyRevoked,
             long now
     ) {
-        if (pendingDonatorHistVerify != null) {
-            return;
-        }
         String resolvedDate = (offenseDate != null && !offenseDate.isEmpty())
                 ? offenseDate
                 : LocalDate.now().format(SERVER_DATE_FMT);
@@ -2239,7 +2284,7 @@ public class AutoModerClient implements ClientModInitializer {
                 ? offenseDateTime
                 : LocalDateTime.now();
 
-        pendingDonatorHistVerify = new PendingDonatorHistVerify(
+        PendingDonatorHistVerify task = new PendingDonatorHistVerify(
                 donatorNick,
                 victimNick,
                 actionType,
@@ -2252,11 +2297,23 @@ public class AutoModerClient implements ClientModInitializer {
                 now + 2600L
         );
 
-        String histCmd = (targetPort != null && !targetPort.isEmpty())
-                ? "hist " + donatorNick + " server:" + targetPort
-                : "hist " + donatorNick;
+        if (pendingDonatorHistVerify != null) {
+            donatorHistVerifyQueue.offer(task);
+            return;
+        }
 
-        info("§e[Авто-Дон] §7Проверяю §b/" + histCmd + " §7(ищу §e" + actionType.ruleCode + "§7 в пределах 4ч от §e" + resolvedDateTime.format(SERVER_DATETIME_FMT) + "§7)...");
+        launchDonatorHistVerificationNow(task, now);
+    }
+
+    private void launchDonatorHistVerificationNow(PendingDonatorHistVerify task, long now) {
+        task.deadlineMs = now + 2600L;
+        pendingDonatorHistVerify = task;
+
+        String histCmd = (task.targetPort != null && !task.targetPort.isEmpty())
+                ? "hist " + task.donatorNick + " server:" + task.targetPort
+                : "hist " + task.donatorNick;
+
+        info("§e[Авто-Дон] §7Запретная причина у §e" + task.donatorNick + " §7(" + task.details + ") → проверяю §b/" + histCmd + "§7...");
         enqueueCommand(histCmd);
     }
 
@@ -2315,7 +2372,7 @@ public class AutoModerClient implements ClientModInitializer {
         if (v == null) return;
 
         if (v.alreadyPunished) {
-            info("§a[Авто-Дон] §7В §b/hist " + v.donatorNick + " §7найдено наказание (§e" + v.existingPunishInfo + "§7) — повторный бан отменён.");
+            info("§a[Авто-Дон] §7В §b/hist " + v.donatorNick + " §7уже выдано наказание (§e" + v.existingPunishInfo + "§7) — повторный бан отменён.");
             return;
         }
 
@@ -3164,7 +3221,7 @@ public class AutoModerClient implements ClientModInitializer {
         public boolean waitForReason = true;
         public int waitSeconds = 2;
         public String myNick = "";
-        public String discordNick = "yostaaa";
+        public String discordNick = "";
         public String twoIpToken = "";
 
         public String statsDayKey = "";
