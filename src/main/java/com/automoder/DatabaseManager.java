@@ -105,7 +105,6 @@ public class DatabaseManager {
             try {
                 String localHwid = getMachineHwid();
 
-                // 1. Проверяем, есть ли ник в списке хелперов (/helpers или /users)
                 JsonElement helperEl = fetchNodeIgnoreCase("/helpers", nick);
                 String sourceBranch = "/helpers/";
                 if (helperEl == null || helperEl.isJsonNull()) {
@@ -137,7 +136,6 @@ public class DatabaseManager {
                     return authState;
                 }
 
-                // 2. Проверяем оккупацию ника в /bindings/<nick>.json
                 String bindingUrl = FIREBASE_URL + "/bindings/" + encodePath(keyLower) + ".json";
                 HttpRequest bindGet = HttpRequest.newBuilder(URI.create(bindingUrl))
                         .timeout(Duration.ofSeconds(8))
@@ -168,14 +166,12 @@ public class DatabaseManager {
                     }
                 }
 
-                // 3. Если ник уже оккупирован и HWID не совпадает с текущим ПК — жёсткий отказ
                 if ((isOccupied || !boundHwid.isEmpty()) && !boundHwid.equals(localHwid)) {
                     authState = AuthState.HWID_MISMATCH;
                     detailedStatus = "Ник уже оккупирован другим ПК";
                     return authState;
                 }
 
-                // 4. Оккупируем ник за текущим ПК (если ещё не был закреплён)
                 if (!isOccupied || boundHwid.isEmpty()) {
                     JsonObject bindPayload = new JsonObject();
                     bindPayload.addProperty("nick", nick);
