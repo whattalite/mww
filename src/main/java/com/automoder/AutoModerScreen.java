@@ -1,588 +1,517 @@
 package com.automoder;
 
-import com.mojang.blaze3d.platform.InputConstants;
-import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.client.input.KeyEvent;
 import net.minecraft.network.chat.Component;
 
-import java.util.ArrayList;
-import java.util.List;
+import java.util.Collection;
 
 public class AutoModerScreen extends Screen {
 
-    private static final int COL_BACKDROP     = 0x8006070A;
-    private static final int COL_WINDOW_BG    = 0xF5111318;
-    private static final int COL_SIDEBAR_BG   = 0xFA0C0E13;
-    private static final int COL_CARD_BG      = 0xFF171A22;
-    private static final int COL_CARD_HOVER   = 0xFF1F232E;
-    private static final int COL_BORDER       = 0xFF252A36;
-    private static final int COL_ACCENT       = 0xFF5B8DEF;
-    private static final int COL_ACCENT_SOFT  = 0x265B8DEF;
-    private static final int COL_TEXT_PRIMARY = 0xFFF3F4F6;
-    private static final int COL_TEXT_MUTED   = 0xFF8A91A4;
-    private static final int COL_SUCCESS      = 0xFF22C55E;
-    private static final int COL_SUCCESS_SOFT = 0x2422C55E;
-    private static final int COL_DANGER       = 0xFFEF4444;
-    private static final int COL_DANGER_SOFT  = 0x24EF4444;
-    private static final int COL_WARNING      = 0xFFF59E0B;
-
     private enum Tab {
-        OVERVIEW("Главная"),
+        HOME("Главная"),
+        CHECK_51("Проверка 5.1"),
+        IP_CHECK("IP-Check"),
+        STATS("Статистика"),
+        NOTES("Заметки"),
         SETTINGS("Настройки"),
+        LOGS("Логи"),
         RULES("Правила");
 
         final String title;
-        Tab(String title) { this.title = title; }
+
+        Tab(String title) {
+            this.title = title;
+        }
     }
 
-    private enum BindingTarget {
-        NONE, MENU, TOGGLE
-    }
+    private Tab currentTab = Tab.HOME;
 
-    private record RuleEntry(String code, String title, String action) {}
-
-    private record VisualButton(
-            int x, int y, int w, int h,
-            String label,
-            int bg, int hoverBg,
-            int border, int hoverBorder,
-            int textColor,
-            Tab tabIcon,
-            boolean activeTab
-    ) {}
-
-    private static final List<RuleEntry> AUTO_RULES = List.of(
-            new RuleEntry("5.1", "Признание в читах в чате", "Бан 30д"),
-            new RuleEntry("5.3", "Сканирование /alts (из буфера)", "Бан навсегда"),
-            new RuleEntry("5.9", "Некорректный бан по 5.9 (сервер)", "Разбан + Бан 4ч"),
-            new RuleEntry("5.10", "Бан по 5.10 (проверка /doninfo)", "Разбан + Бан 4ч"),
-            new RuleEntry("5.12–5.15", "Некорректные наказания / листы", "Бан 30м–4ч + снятие"),
-            new RuleEntry("6.1", "Оскорбления / унижения / угрозы", "Мут 2ч"),
-            new RuleEntry("6.2", "Оскорбление администрации / хелперов", "Бан 5ч"),
-            new RuleEntry("6.3", "Оскорбление родных (чат / причины)", "Бан 2д"),
-            new RuleEntry("7.3", "Попрошайничество в чате", "Мут 30м"),
-            new RuleEntry("7.4", "Пиар ТГК / Дискорда", "Бан 7д"),
-            new RuleEntry("7.5", "Пиар сторонних MC-серверов", "Бан навсегда"),
-            new RuleEntry("7.7", "Оскорбление проекта / сервера", "Бан 7д"),
-            new RuleEntry("9.8", "Реклама /warp или /c join (/hist)", "Мут 30м → Бан 1ч"),
-            new RuleEntry("/ww", "Вызов на проверку из буфера", "/tpohere + чат")
-    );
-
-    private final List<VisualButton> visualButtons = new ArrayList<>();
-    private Tab currentTab = Tab.OVERVIEW;
-    private BindingTarget bindingTarget = BindingTarget.NONE;
-    private int rulesOffset = 0;
-    private String nickDraft = AutoModerClient.config.myNick != null ? AutoModerClient.config.myNick : "";
-    private String discordDraft = AutoModerClient.getDiscordNick();
-    private EditBox nickField;
+    private EditBox checkNickField;
+    private EditBox ipCheckNickField;
+    private EditBox noteNickField;
+    private EditBox noteTextField;
+    private EditBox myNickField;
     private EditBox discordField;
 
-    private int winX, winY, winW, winH;
-    private final int sidebarW = 132;
+    private int winX;
+    private int winY;
+    private int winW;
+    private int winH;
+
+    private final int sidebarW = 116;
+    private final int headerH = 26;
 
     public AutoModerScreen() {
         super(Component.literal("AutoModer"));
     }
 
+    private void calcWindowBounds() {
+        this.winW = Math.min(540, Math.max(380, this.width - 70));
+        this.winH = Math.min(315, Math.max(245, this.height - 56));
+        this.winX = (this.width - this.winW) / 2;
+        this.winY = (this.height - this.winH) / 2;
+    }
+
     @Override
     protected void init() {
-        winW = Math.min(520, this.width - 32);
-        winH = Math.min(336, this.height - 20);
-        winX = (this.width - winW) / 2;
-        winY = (this.height - winH) / 2;
-
-        refreshWidgets();
-    }
-
-    private void addFlatButton(int x, int y, int w, int h, String label, boolean isClose, Button.OnPress onPress) {
-        addFlatButton(
-                x, y, w, h, label,
-                isClose ? COL_DANGER_SOFT : COL_CARD_BG,
-                isClose ? 0x44EF4444 : COL_CARD_HOVER,
-                COL_BORDER,
-                isClose ? COL_DANGER : COL_ACCENT,
-                isClose ? COL_DANGER : COL_TEXT_PRIMARY,
-                onPress
-        );
-    }
-
-    private void addFlatButton(int x, int y, int w, int h, String label, int bg, int textColor, Button.OnPress onPress) {
-        addFlatButton(x, y, w, h, label, bg, COL_CARD_HOVER, COL_BORDER, COL_ACCENT, textColor, onPress);
-    }
-
-    private void addFlatButton(int x, int y, int w, int h, String label, int bg, int hoverBg, int border, int hoverBorder, int textColor, Button.OnPress onPress) {
-        Button widget = Button.builder(Component.literal(label), onPress)
-                .bounds(x, y, w, h)
-                .build();
-        this.addWidget(widget);
-        visualButtons.add(new VisualButton(x, y, w, h, label, bg, hoverBg, border, hoverBorder, textColor, null, false));
-    }
-
-    private void addTabButton(int x, int y, int w, int h, Tab tab, boolean active, Button.OnPress onPress) {
-        Button widget = Button.builder(Component.literal(tab.title), onPress)
-                .bounds(x, y, w, h)
-                .build();
-        this.addWidget(widget);
-        visualButtons.add(new VisualButton(
-                x, y, w, h, tab.title,
-                active ? COL_CARD_HOVER : 0x00000000,
-                active ? COL_CARD_HOVER : 0x18FFFFFF,
-                0x00000000, 0x00000000,
-                active ? COL_TEXT_PRIMARY : COL_TEXT_MUTED,
-                tab, active
-        ));
-    }
-
-    private void refreshWidgets() {
         this.clearWidgets();
-        visualButtons.clear();
+        calcWindowBounds();
 
-        int cx = winX + sidebarW + 16;
-        int cw = winW - sidebarW - 32;
-
-        addFlatButton(winX + winW - 28, winY + 10, 18, 18, "✕", true, btn -> this.onClose());
+        this.addRenderableWidget(Button.builder(Component.literal("§c✕"), btn -> this.onClose())
+                .bounds(winX + winW - 22, winY + 4, 18, 18)
+                .build());
 
         Tab[] tabs = Tab.values();
         for (int i = 0; i < tabs.length; i++) {
-            Tab tab = tabs[i];
-            int by = winY + 52 + i * 28;
-            addTabButton(winX + 8, by, sidebarW - 16, 24, tab, currentTab == tab, btn -> {
+            final Tab tab = tabs[i];
+            int ty = winY + headerH + 6 + i * 21;
+            String prefix = (tab == currentTab) ? "§b▶ " : "§7  ";
+            this.addRenderableWidget(Button.builder(Component.literal(prefix + tab.title), btn -> {
                 currentTab = tab;
-                bindingTarget = BindingTarget.NONE;
-                rulesOffset = 0;
-                refreshWidgets();
-            });
+                this.init();
+            }).bounds(winX + 6, ty, sidebarW - 12, 18).build());
         }
 
-        switch (currentTab) {
-            case OVERVIEW -> initOverview(cx, cw);
-            case SETTINGS -> initSettings(cx, cw);
-            case RULES -> initRules(cx, cw);
-        }
-    }
+        int contentX = winX + sidebarW + 10;
+        int contentY = winY + headerH + 8;
+        int contentW = winW - sidebarW - 18;
 
-    private void initOverview(int cx, int cw) {
-        boolean auth = DatabaseManager.isAuthorized();
-        boolean on = auth && AutoModerClient.config.enabled;
+        if (currentTab == Tab.HOME) {
+            String toggleText = AutoModerClient.config.enabled ? "§a• ВКЛ" : "§c• ВЫКЛ";
+            this.addRenderableWidget(Button.builder(Component.literal(toggleText), btn -> {
+                if (!DatabaseManager.isAuthorized()) {
+                    AutoModerClient.info("§cСначала привяжите ник во вкладке Настройки!");
+                    return;
+                }
+                AutoModerClient.config.enabled = !AutoModerClient.config.enabled;
+                AutoModerClient.saveConfig();
+                this.init();
+            }).bounds(winX + winW - 86, contentY + 8, 70, 20).build());
 
-        String statusLabel = !auth ? "ЗАБЛОКИРОВАН" : (on ? "● ВКЛЮЧЕН" : "○ НА ПАУЗЕ");
-        int statusBg = on ? COL_SUCCESS_SOFT : COL_DANGER_SOFT;
-        int statusCol = on ? COL_SUCCESS : COL_DANGER;
+            int btnY = winY + winH - 28;
+            int gap = 8;
+            int btnW = (contentW - gap * 2) / 3;
 
-        addFlatButton(
-                cx + cw - 102, winY + 54, 92, 22,
-                statusLabel, statusBg, statusCol,
-                btn -> {
-                    if (!DatabaseManager.isAuthorized()) {
-                        currentTab = Tab.SETTINGS;
-                        refreshWidgets();
-                        return;
+            this.addRenderableWidget(Button.builder(Component.literal("§cПроверка 5.1"), btn -> {
+                currentTab = Tab.CHECK_51;
+                this.init();
+            }).bounds(contentX, btnY, btnW, 20).build());
+
+            this.addRenderableWidget(Button.builder(Component.literal("§bIP-Check"), btn -> {
+                currentTab = Tab.IP_CHECK;
+                this.init();
+            }).bounds(contentX + btnW + gap, btnY, btnW, 20).build());
+
+            this.addRenderableWidget(Button.builder(Component.literal("§eСтатистика"), btn -> {
+                currentTab = Tab.STATS;
+                this.init();
+            }).bounds(contentX + (btnW + gap) * 2, btnY, btnW, 20).build());
+
+        } else if (currentTab == Tab.CHECK_51) {
+            checkNickField = new EditBox(this.font, contentX + 10, contentY + 26, 175, 19, Component.literal("Ник игрока"));
+            checkNickField.setMaxLength(24);
+            checkNickField.setHint(Component.literal("Ник игрока..."));
+            this.addRenderableWidget(checkNickField);
+
+            this.addRenderableWidget(Button.builder(Component.literal("§aВызвать (/ww)"), btn -> {
+                String nick = checkNickField.getValue().trim();
+                if (!nick.isEmpty()) {
+                    AutoModerClient.startCheatCheck(nick);
+                    this.init();
+                }
+            }).bounds(contentX + 192, contentY + 26, 105, 19).build());
+
+            if (AutoModerClient.activeCheatCheck != null) {
+                int actY = contentY + 86;
+                this.addRenderableWidget(Button.builder(Component.literal("§e+1 мин"), btn -> {
+                    if (AutoModerClient.activeCheatCheck != null) {
+                        AutoModerClient.activeCheatCheck.endTimeMs += 60_000L;
                     }
-                    AutoModerClient.config.enabled = !AutoModerClient.config.enabled;
-                    AutoModerClient.saveConfig();
-                    refreshWidgets();
+                }).bounds(contentX + 10, actY, 64, 19).build());
+
+                this.addRenderableWidget(Button.builder(Component.literal("§cБан 5.1 (14d)"), btn -> {
+                    AutoModerClient.finishCheatCheckWithBan();
+                    this.init();
+                }).bounds(contentX + 80, actY, 96, 19).build());
+
+                this.addRenderableWidget(Button.builder(Component.literal("§aОтпустить"), btn -> {
+                    AutoModerClient.releaseCheatCheck();
+                    this.init();
+                }).bounds(contentX + 182, actY, 82, 19).build());
+            }
+
+        } else if (currentTab == Tab.IP_CHECK) {
+            ipCheckNickField = new EditBox(this.font, contentX + 10, contentY + 26, 175, 19, Component.literal("Ник игрока"));
+            ipCheckNickField.setMaxLength(24);
+            ipCheckNickField.setHint(Component.literal("Ник для /ipcheck..."));
+            this.addRenderableWidget(ipCheckNickField);
+
+            this.addRenderableWidget(Button.builder(Component.literal("§bПроверить IP"), btn -> {
+                String nick = ipCheckNickField.getValue().trim();
+                if (!nick.isEmpty()) {
+                    AutoModerClient.startAccountIpCheck(nick);
+                    this.onClose();
                 }
-        );
+            }).bounds(contentX + 192, contentY + 26, 110, 19).build());
 
-        int halfW = (cw - 10) / 2;
-        int bottomY = winY + winH - 36;
-        addFlatButton(cx, bottomY, halfW, 24, "Авто-правила", false, btn -> {
-            currentTab = Tab.RULES;
-            refreshWidgets();
-        });
-        addFlatButton(cx + halfW + 10, bottomY, halfW, 24, "Регистрация / Настройки", false, btn -> {
-            currentTab = Tab.SETTINGS;
-            refreshWidgets();
-        });
-    }
+        } else if (currentTab == Tab.STATS) {
+            int btnY = winY + winH - 28;
+            this.addRenderableWidget(Button.builder(Component.literal("§cСбросить день"), btn -> {
+                AutoModerClient.config.dailyPlaytimeMs = 0L;
+                AutoModerClient.config.dailyBans = 0;
+                AutoModerClient.config.dailyMutes = 0;
+                AutoModerClient.config.dailyChecks = 0;
+                AutoModerClient.saveConfig();
+                this.init();
+            }).bounds(contentX, btnY, 120, 19).build());
 
-    private void initSettings(int cx, int cw) {
-        nickField = new EditBox(this.font, cx + 10, winY + 60, cw - 118, 18, Component.literal("Ник"));
-        nickField.setHint(Component.literal("Введите ник хелпера..."));
-        nickField.setValue(nickDraft);
-        nickField.setResponder(s -> nickDraft = s);
-        this.addRenderableWidget(nickField);
+            this.addRenderableWidget(Button.builder(Component.literal("§cСбросить неделю"), btn -> {
+                AutoModerClient.config.weeklyPlaytimeMs = 0L;
+                AutoModerClient.config.weeklyBans = 0;
+                AutoModerClient.config.weeklyMutes = 0;
+                AutoModerClient.config.weeklyChecks = 0;
+                AutoModerClient.saveConfig();
+                this.init();
+            }).bounds(contentX + 128, btnY, 130, 19).build());
 
-        addFlatButton(
-                cx + cw - 102, winY + 60, 92, 18,
-                "Привязать к ПК",
-                COL_ACCENT_SOFT, COL_ACCENT,
-                btn -> {
-                    if (nickDraft.isBlank()) return;
-                    DatabaseManager.registerNickAsync(nickDraft).thenAccept(st -> {
-                        Minecraft.getInstance().execute(this::refreshWidgets);
+        } else if (currentTab == Tab.NOTES) {
+            noteNickField = new EditBox(this.font, contentX + 8, contentY + 22, 95, 19, Component.literal("Ник"));
+            noteNickField.setMaxLength(24);
+            noteNickField.setHint(Component.literal("Ник"));
+            this.addRenderableWidget(noteNickField);
+
+            int textW = Math.max(100, contentW - 195);
+            noteTextField = new EditBox(this.font, contentX + 108, contentY + 22, textW, 19, Component.literal("Текст"));
+            noteTextField.setMaxLength(140);
+            noteTextField.setHint(Component.literal("Текст заметки..."));
+            this.addRenderableWidget(noteTextField);
+
+            this.addRenderableWidget(Button.builder(Component.literal("§a+"), btn -> {
+                String n = noteNickField.getValue().trim();
+                String t = noteTextField.getValue().trim();
+                if (!n.isEmpty() && !t.isEmpty()) {
+                    AutoModerClient.saveNoteFromCommand(n, t);
+                    noteNickField.setValue("");
+                    noteTextField.setValue("");
+                }
+            }).bounds(contentX + 112 + textW, contentY + 22, 28, 19).build());
+
+            this.addRenderableWidget(Button.builder(Component.literal("§cDel"), btn -> {
+                String n = noteNickField.getValue().trim();
+                if (!n.isEmpty()) {
+                    AutoModerClient.deleteNoteFromCommand(n);
+                    noteNickField.setValue("");
+                }
+            }).bounds(contentX + 144 + textW, contentY + 22, 36, 19).build());
+
+        } else if (currentTab == Tab.SETTINGS) {
+            int y = contentY + 6;
+            int btnW = Math.min(260, contentW - 16);
+
+            this.addRenderableWidget(Button.builder(
+                    Component.literal("Авто-Дон (/hist server:surv-X): " + (AutoModerClient.config.autoPunishDonators ? "§aВКЛ" : "§cВЫКЛ")),
+                    btn -> {
+                        AutoModerClient.config.autoPunishDonators = !AutoModerClient.config.autoPunishDonators;
+                        AutoModerClient.saveConfig();
+                        this.init();
+                    }).bounds(contentX + 8, y, btnW, 19).build());
+
+            y += 23;
+            this.addRenderableWidget(Button.builder(
+                    Component.literal("Авто 5.3 (подсеть /iphist): " + (AutoModerClient.config.autoCheck53 ? "§aВКЛ" : "§cВЫКЛ")),
+                    btn -> {
+                        AutoModerClient.config.autoCheck53 = !AutoModerClient.config.autoCheck53;
+                        AutoModerClient.saveConfig();
+                        this.init();
+                    }).bounds(contentX + 8, y, btnW, 19).build());
+
+            y += 23;
+            this.addRenderableWidget(Button.builder(
+                    Component.literal("Чит-радар: " + (AutoModerClient.config.cheatRadarEnabled ? "§aВКЛ" : "§cВЫКЛ")),
+                    btn -> {
+                        AutoModerClient.config.cheatRadarEnabled = !AutoModerClient.config.cheatRadarEnabled;
+                        AutoModerClient.saveConfig();
+                        this.init();
+                    }).bounds(contentX + 8, y, btnW, 19).build());
+
+            y += 23;
+            this.addRenderableWidget(Button.builder(
+                    Component.literal("Виджет модулей на экране: " + (AutoModerClient.config.showModuleHud ? "§aВКЛ" : "§cВЫКЛ")),
+                    btn -> {
+                        AutoModerClient.config.showModuleHud = !AutoModerClient.config.showModuleHud;
+                        AutoModerClient.saveConfig();
+                        this.init();
+                    }).bounds(contentX + 8, y, btnW, 19).build());
+
+            y += 27;
+            myNickField = new EditBox(this.font, contentX + 8, y, 145, 19, Component.literal("Ваш ник"));
+            myNickField.setMaxLength(24);
+            myNickField.setValue(AutoModerClient.config.myNick != null ? AutoModerClient.config.myNick : "");
+            myNickField.setHint(Component.literal("Ник в игре"));
+            this.addRenderableWidget(myNickField);
+
+            this.addRenderableWidget(Button.builder(Component.literal("§aПривязать"), btn -> {
+                String nick = myNickField.getValue().trim();
+                if (!nick.isEmpty()) {
+                    AutoModerClient.config.myNick = nick;
+                    AutoModerClient.saveConfig();
+                    DatabaseManager.registerNickAsync(nick).thenRun(() -> {
+                        if (this.minecraft != null) {
+                            this.minecraft.execute(this::init);
+                        }
                     });
-                    refreshWidgets();
                 }
-        );
+            }).bounds(contentX + 158, y, 95, 19).build());
 
-        discordField = new EditBox(this.font, cx + 10, winY + 110, cw - 118, 18, Component.literal("Discord"));
-        discordField.setHint(Component.literal("Ваш юз в Discord..."));
-        discordField.setValue(discordDraft);
-        discordField.setResponder(s -> discordDraft = s);
-        this.addRenderableWidget(discordField);
+            y += 24;
+            discordField = new EditBox(this.font, contentX + 8, y, 145, 19, Component.literal("Discord"));
+            discordField.setMaxLength(40);
+            discordField.setValue(AutoModerClient.config.discordNick != null ? AutoModerClient.config.discordNick : "yostaaa");
+            discordField.setHint(Component.literal("Discord юз"));
+            this.addRenderableWidget(discordField);
 
-        addFlatButton(
-                cx + cw - 102, winY + 110, 92, 18,
-                "Сохранить ДС",
-                COL_ACCENT_SOFT, COL_ACCENT,
-                btn -> {
-                    String val = discordDraft.trim();
-                    AutoModerClient.config.discordNick = val.isEmpty() ? "yostaaa" : val;
-                    discordDraft = AutoModerClient.config.discordNick;
-                    AutoModerClient.saveConfig();
-                    AutoModerClient.info("§aДискорд для /ww сохранён: §b" + discordDraft);
-                    refreshWidgets();
-                }
-        );
-
-        boolean enabled = AutoModerClient.config.enabled;
-        addFlatButton(
-                cx + cw - 92, winY + 144, 82, 20,
-                enabled ? "ВКЛЮЧЕН" : "ВЫКЛЮЧЕН",
-                enabled ? COL_SUCCESS_SOFT : COL_DANGER_SOFT,
-                enabled ? COL_SUCCESS : COL_DANGER,
-                btn -> {
-                    AutoModerClient.config.enabled = !AutoModerClient.config.enabled;
-                    AutoModerClient.saveConfig();
-                    refreshWidgets();
-                }
-        );
-
-        boolean wait = AutoModerClient.config.waitForReason;
-        addFlatButton(
-                cx + cw - 92, winY + 176, 82, 20,
-                wait ? "ВКЛ" : "ВЫКЛ",
-                wait ? COL_SUCCESS_SOFT : COL_CARD_BG,
-                wait ? COL_SUCCESS : COL_TEXT_MUTED,
-                btn -> {
-                    AutoModerClient.config.waitForReason = !AutoModerClient.config.waitForReason;
-                    AutoModerClient.saveConfig();
-                    refreshWidgets();
-                }
-        );
-
-        addFlatButton(cx + cw - 92, winY + 208, 22, 20, "-", false, btn -> {
-            if (AutoModerClient.config.waitSeconds > 1) {
-                AutoModerClient.config.waitSeconds--;
+            this.addRenderableWidget(Button.builder(Component.literal("§bСохранить ДС"), btn -> {
+                AutoModerClient.config.discordNick = discordField.getValue().trim();
                 AutoModerClient.saveConfig();
-                refreshWidgets();
-            }
-        });
-        addFlatButton(cx + cw - 32, winY + 208, 22, 20, "+", false, btn -> {
-            if (AutoModerClient.config.waitSeconds < 10) {
-                AutoModerClient.config.waitSeconds++;
-                AutoModerClient.saveConfig();
-                refreshWidgets();
-            }
-        });
-
-        String menuBindLabel = bindingTarget == BindingTarget.MENU ? "[Нажмите...]" : "Меню: " + AutoModerClient.getMenuKeyName();
-        addFlatButton(
-                cx + cw - 196, winY + 250, 90, 22,
-                menuBindLabel,
-                bindingTarget == BindingTarget.MENU ? COL_SUCCESS_SOFT : COL_ACCENT_SOFT,
-                bindingTarget == BindingTarget.MENU ? COL_SUCCESS : COL_ACCENT,
-                btn -> {
-                    bindingTarget = BindingTarget.MENU;
-                    refreshWidgets();
-                }
-        );
-
-        String toggleBindLabel = bindingTarget == BindingTarget.TOGGLE ? "[Нажмите...]" : "Пауза: " + AutoModerClient.getToggleKeyName();
-        addFlatButton(
-                cx + cw - 100, winY + 250, 90, 22,
-                toggleBindLabel,
-                bindingTarget == BindingTarget.TOGGLE ? COL_SUCCESS_SOFT : COL_ACCENT_SOFT,
-                bindingTarget == BindingTarget.TOGGLE ? COL_SUCCESS : COL_ACCENT,
-                btn -> {
-                    bindingTarget = BindingTarget.TOGGLE;
-                    refreshWidgets();
-                }
-        );
-    }
-
-    private void initRules(int cx, int cw) {
-        int bottomY = winY + winH - 34;
-        addFlatButton(cx, bottomY, 80, 22, "▲ Вверх", false, btn -> {
-            if (rulesOffset > 0) {
-                rulesOffset--;
-                refreshWidgets();
-            }
-        });
-        addFlatButton(cx + 88, bottomY, 80, 22, "▼ Вниз", false, btn -> {
-            int maxOffset = Math.max(0, AUTO_RULES.size() - 8);
-            if (rulesOffset < maxOffset) {
-                rulesOffset++;
-                refreshWidgets();
-            }
-        });
-    }
-
-    @Override
-    public boolean keyPressed(KeyEvent event) {
-        if (bindingTarget != BindingTarget.NONE) {
-            InputConstants.Key key = InputConstants.getKey(event);
-            if (bindingTarget == BindingTarget.MENU && AutoModerClient.menuKey != null) {
-                AutoModerClient.menuKey.setKey(key);
-            } else if (bindingTarget == BindingTarget.TOGGLE && AutoModerClient.toggleKey != null) {
-                AutoModerClient.toggleKey.setKey(key);
-            }
-            if (this.minecraft != null) {
-                this.minecraft.options.save();
-            }
-            bindingTarget = BindingTarget.NONE;
-            refreshWidgets();
-            return true;
+                AutoModerClient.info("§aDiscord сохранён: §b" + AutoModerClient.getDiscordNick());
+                this.init();
+            }).bounds(contentX + 158, y, 95, 19).build());
         }
-        return super.keyPressed(event);
     }
 
     @Override
-    public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float a) {
-        graphics.fill(0, 0, this.width, this.height, COL_BACKDROP);
+    public void renderBackground(GuiGraphics ctx, int mouseX, int mouseY, float delta) {
+        ctx.fill(0, 0, this.width, this.height, 0x44000000);
     }
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float a) {
-        this.extractBackground(graphics, mouseX, mouseY, a);
+    public void render(GuiGraphics ctx, int mouseX, int mouseY, float delta) {
+        this.renderBackground(ctx, mouseX, mouseY, delta);
+        AutoModerClient.ensureStatsPeriodCurrent();
 
-        graphics.fill(winX, winY, winX + winW, winY + winH, COL_WINDOW_BG);
-        drawBorder(graphics, winX, winY, winW, winH, COL_BORDER);
+        ctx.fill(winX, winY, winX + winW, winY + winH, 0xB80B0F17);
+        ctx.fill(winX, winY, winX + winW, winY + 1, 0xAA38BDF8);
+        ctx.fill(winX, winY + winH - 1, winX + winW, winY + winH, 0xAA1E293B);
+        ctx.fill(winX, winY, winX + 1, winY + winH, 0xAA1E293B);
+        ctx.fill(winX + winW - 1, winY, winX + winW, winY + winH, 0xAA1E293B);
 
-        graphics.fill(winX + 1, winY + 1, winX + sidebarW, winY + winH - 1, COL_SIDEBAR_BG);
-        graphics.fill(winX + sidebarW, winY + 1, winX + sidebarW + 1, winY + winH - 1, COL_BORDER);
+        ctx.fill(winX + 1, winY + 1, winX + sidebarW, winY + winH - 1, 0xC8111622);
+        ctx.fill(winX + sidebarW, winY + 1, winX + sidebarW + 1, winY + winH - 1, 0x991E293B);
 
-        drawShieldIcon(graphics, winX + 14, winY + 15, COL_ACCENT);
-        graphics.text(this.font, "AutoModer", winX + 32, winY + 14, COL_TEXT_PRIMARY, false);
-        graphics.text(this.font, "survival 26.3", winX + 32, winY + 25, COL_TEXT_MUTED, false);
-        graphics.fill(winX + 10, winY + 42, winX + sidebarW - 10, winY + 43, COL_BORDER);
+        ctx.drawString(this.font, "§b■ §fAutoModer", winX + 10, winY + 8, 0xFFFFFFFF, true);
 
-        graphics.fill(winX + 10, winY + winH - 38, winX + sidebarW - 10, winY + winH - 37, COL_BORDER);
-        drawUserIcon(graphics, winX + 14, winY + winH - 27, DatabaseManager.isAuthorized() ? COL_SUCCESS : COL_DANGER);
-        String savedNick = AutoModerClient.config.myNick;
-        String nickText = (savedNick == null || savedNick.isEmpty()) ? "Не привязан" : savedNick;
-        int nickCol = DatabaseManager.isAuthorized() ? COL_TEXT_PRIMARY : COL_DANGER;
-        graphics.text(this.font, trimText(nickText, 14), winX + 30, winY + winH - 29, nickCol, false);
-        graphics.text(this.font, DatabaseManager.isAuthorized() ? "Доступ: ОК" : "Заблокирован", winX + 30, winY + winH - 18, COL_TEXT_MUTED, false);
+        String nick = (AutoModerClient.config.myNick != null && !AutoModerClient.config.myNick.isBlank())
+                ? AutoModerClient.config.myNick : "Не привязан";
+        String accessStr = DatabaseManager.isAuthorized() ? "§aДоступ: ОК" : "§cДоступ: НЕТ";
+        ctx.drawString(this.font, "§a● §f" + nick, winX + 8, winY + winH - 22, 0xFFFFFFFF, true);
+        ctx.drawString(this.font, accessStr, winX + 16, winY + winH - 12, 0xFF94A3B8, false);
 
-        int cx = winX + sidebarW + 16;
-        int cw = winW - sidebarW - 32;
-        graphics.text(this.font, currentTab.title, cx, winY + 15, COL_TEXT_PRIMARY, false);
-        graphics.fill(cx, winY + 33, cx + cw, winY + 34, COL_BORDER);
+        int contentX = winX + sidebarW + 10;
+        int contentY = winY + headerH + 8;
+        int contentW = winW - sidebarW - 18;
+        ctx.drawString(this.font, "§f" + currentTab.title, contentX, winY + 9, 0xFFFFFFFF, true);
+        ctx.fill(contentX, winY + headerH, winX + winW - 8, winY + headerH + 1, 0x991E293B);
 
-        switch (currentTab) {
-            case OVERVIEW -> renderOverview(graphics, cx, cw);
-            case SETTINGS -> renderSettings(graphics, cx, cw);
-            case RULES -> renderRules(graphics, cx, cw);
+        if (currentTab == Tab.HOME) {
+            renderHomeTab(ctx, contentX, contentY, contentW);
+        } else if (currentTab == Tab.CHECK_51) {
+            renderCheck51Tab(ctx, contentX, contentY, contentW);
+        } else if (currentTab == Tab.IP_CHECK) {
+            renderIpCheckTab(ctx, contentX, contentY, contentW);
+        } else if (currentTab == Tab.STATS) {
+            renderStatsTab(ctx, contentX, contentY, contentW);
+        } else if (currentTab == Tab.NOTES) {
+            renderNotesTab(ctx, contentX, contentY, contentW);
+        } else if (currentTab == Tab.SETTINGS) {
+            renderSettingsTab(ctx, contentX, contentY, contentW);
+        } else if (currentTab == Tab.LOGS) {
+            renderLogsTab(ctx, contentX, contentY, contentW);
+        } else if (currentTab == Tab.RULES) {
+            renderRulesTab(ctx, contentX, contentY, contentW);
         }
 
-        renderCustomButtons(graphics, mouseX, mouseY);
-        super.extractRenderState(graphics, mouseX, mouseY, a);
+        super.render(ctx, mouseX, mouseY, delta);
     }
 
-    private void renderCustomButtons(GuiGraphicsExtractor graphics, int mouseX, int mouseY) {
-        for (VisualButton b : visualButtons) {
-            boolean hovered = mouseX >= b.x() && mouseX < b.x() + b.w() && mouseY >= b.y() && mouseY < b.y() + b.h();
-            int bg = hovered ? b.hoverBg() : b.bg();
-            if ((bg >>> 24) > 0) {
-                graphics.fill(b.x(), b.y(), b.x() + b.w(), b.y() + b.h(), bg);
-            }
+    private void renderHomeTab(GuiGraphics ctx, int x, int y, int w) {
+        drawCard(ctx, x, y, w, 38);
+        ctx.drawString(this.font, "§fСтатус базы данных", x + 8, y + 6, 0xFFFFFFFF, true);
+        String dbStatus = DatabaseManager.isAuthorized()
+                ? "§aАвторизован (" + AutoModerClient.config.myNick + ")"
+                : "§cНе авторизован (" + DatabaseManager.getDetailedStatus() + ")";
+        ctx.drawString(this.font, dbStatus, x + 8, y + 20, 0xFFFFFFFF, false);
 
-            if (b.tabIcon() != null) {
-                if (b.activeTab()) {
-                    graphics.fill(b.x(), b.y() + 4, b.x() + 2, b.y() + b.h() - 4, COL_ACCENT);
-                }
-                int iconColor = b.activeTab() ? COL_ACCENT : COL_TEXT_MUTED;
-                int ix = b.x() + 8;
-                int iy = b.y() + 7;
-                switch (b.tabIcon()) {
-                    case OVERVIEW -> drawHomeIcon(graphics, ix, iy, iconColor);
-                    case SETTINGS -> drawSettingsIcon(graphics, ix, iy, iconColor);
-                    case RULES -> drawRulesIcon(graphics, ix, iy, iconColor);
-                }
-                graphics.text(this.font, b.label(), b.x() + 24, b.y() + 8, b.textColor(), false);
+        int cardY = y + 44;
+        int gap = 6;
+        int cardW = (w - gap * 2) / 3;
+
+        drawCard(ctx, x, cardY, cardW, 36);
+        ctx.drawString(this.font, "§bСегодня", x + 8, cardY + 6, 0xFFFFFFFF, true);
+        ctx.drawString(this.font, "§7Б:§c" + AutoModerClient.config.dailyBans + " §7М:§e" + AutoModerClient.config.dailyMutes + " §7П:§b" + AutoModerClient.config.dailyChecks, x + 8, cardY + 20, 0xFF94A3B8, false);
+
+        drawCard(ctx, x + cardW + gap, cardY, cardW, 36);
+        ctx.drawString(this.font, "§eНеделя", x + cardW + gap + 8, cardY + 6, 0xFFFFFFFF, true);
+        ctx.drawString(this.font, "§7Б:§c" + AutoModerClient.config.weeklyBans + " §7М:§e" + AutoModerClient.config.weeklyMutes + " §7П:§b" + AutoModerClient.config.weeklyChecks, x + cardW + gap + 8, cardY + 20, 0xFF94A3B8, false);
+
+        drawCard(ctx, x + (cardW + gap) * 2, cardY, cardW, 36);
+        ctx.drawString(this.font, "§6Клавиши", x + (cardW + gap) * 2 + 8, cardY + 6, 0xFFFFFFFF, true);
+        ctx.drawString(this.font, "§7" + AutoModerClient.getMenuKeyName() + " / " + AutoModerClient.getToggleKeyName(), x + (cardW + gap) * 2 + 8, cardY + 20, 0xFF94A3B8, false);
+
+        int modY = cardY + 42;
+        int modH = (winY + winH - 34) - modY;
+        drawCard(ctx, x, modY, w, modH);
+        ctx.drawString(this.font, "§fАктивные модули", x + 8, modY + 7, 0xFFFFFFFF, true);
+
+        int ly = modY + 21;
+        ctx.drawString(this.font, "§a✔ §fАвто-Дон (" + (AutoModerClient.config.autoPunishDonators ? "§aВКЛ" : "§cВЫКЛ") + "§f) + мгновенный бан при копировании из чата", x + 8, ly, 0xFFE2E8F0, false);
+        ly += 13;
+        ctx.drawString(this.font, "§a✔ §f5.3 Авто + Буфер + /ipcheck <ник> (передача ≥ 400 км)", x + 8, ly, 0xFFE2E8F0, false);
+        ly += 13;
+        ctx.drawString(this.font, "§a✔ §fПроверка /ww + Чит-радар (" + (AutoModerClient.config.cheatRadarEnabled ? "§aВКЛ" : "§cВЫКЛ") + "§f)", x + 8, ly, 0xFFE2E8F0, false);
+        ly += 13;
+        int notesCount = DatabaseManager.getAllNotesSnapshot().size();
+        ctx.drawString(this.font, "§a✔ §fЗаметок: " + notesCount + " • /note, /delnote, /notes, /qq", x + 8, ly, 0xFFE2E8F0, false);
+    }
+
+    private void renderCheck51Tab(GuiGraphics ctx, int x, int y, int w) {
+        drawCard(ctx, x, y, w, 54);
+        ctx.drawString(this.font, "§fВызов игрока на проверку читов (/ww <ник>)", x + 8, y + 7, 0xFFFFFFFF, true);
+
+        if (AutoModerClient.activeCheatCheck != null) {
+            AutoModerClient.ActiveCheatCheck chk = AutoModerClient.activeCheatCheck;
+            long remSec = chk.getRemainingMs() / 1000L;
+            String timer = String.format("%02d:%02d", remSec / 60L, remSec % 60L);
+
+            drawCard(ctx, x, y + 60, w, 54);
+            ctx.drawString(this.font, "§6Активная проверка: §e" + chk.targetNick + "  §7|  Таймер: §c" + timer, x + 8, y + 68, 0xFFFFFFFF, true);
+        } else {
+            drawCard(ctx, x, y + 60, w, 36);
+            ctx.drawString(this.font, "§7Активных проверок нет. Введите ник выше или /ww <ник>.", x + 8, y + 72, 0xFF94A3B8, false);
+        }
+    }
+
+    private void renderIpCheckTab(GuiGraphics ctx, int x, int y, int w) {
+        drawCard(ctx, x, y, w, (winY + winH - 12) - y);
+        ctx.drawString(this.font, "§fПроверка аккаунта на передачу (/ipcheck <ник>)", x + 8, y + 7, 0xFFFFFFFF, true);
+
+        int ty = y + 54;
+        ctx.drawString(this.font, "§7Алгоритм работы:", x + 8, ty, 0xFFE2E8F0, true);
+        ty += 14;
+        ctx.drawString(this.font, "§b1. §7Выполняет §f/alts <ник> §7и листает страницы §f/iphist <ник>§7.", x + 8, ty, 0xFF94A3B8, false);
+        ty += 13;
+        ctx.drawString(this.font, "§b2. §7Выбирает основной не-VPN IP (где счётчик §fxN > 1§7).", x + 8, ty, 0xFF94A3B8, false);
+        ty += 13;
+        ctx.drawString(this.font, "§b3. §7Пробивает города через 2IP / GeoIP после каждой страницы.", x + 8, ty, 0xFF94A3B8, false);
+        ty += 13;
+        ctx.drawString(this.font, "§b4. §7Как только найден вход §c≥ 400 км §7— сразу останавливается.", x + 8, ty, 0xFF94A3B8, false);
+    }
+
+    private void renderStatsTab(GuiGraphics ctx, int x, int y, int w) {
+        int colGap = 8;
+        int colW = (w - colGap) / 2;
+        int cardH = (winY + winH - 36) - y;
+
+        drawCard(ctx, x, y, colW, cardH);
+        ctx.drawString(this.font, "§b§lЗа день", x + 8, y + 7, 0xFFFFFFFF, true);
+        ctx.drawString(this.font, "§7Дата: §f" + AutoModerClient.config.statsDayKey, x + 8, y + 20, 0xFF94A3B8, false);
+        ctx.fill(x + 8, y + 31, x + colW - 8, y + 32, 0x881E293B);
+
+        int dy = y + 38;
+        ctx.drawString(this.font, "§7Онлайн: §a" + AutoModerClient.formatDurationRussian(AutoModerClient.config.dailyPlaytimeMs), x + 8, dy, 0xFFE2E8F0, false);
+        dy += 15;
+        ctx.drawString(this.font, "§7Банов: §c" + AutoModerClient.config.dailyBans, x + 8, dy, 0xFFE2E8F0, false);
+        dy += 15;
+        ctx.drawString(this.font, "§7Мутов: §e" + AutoModerClient.config.dailyMutes, x + 8, dy, 0xFFE2E8F0, false);
+        dy += 15;
+        ctx.drawString(this.font, "§7Проверок 5.1: §b" + AutoModerClient.config.dailyChecks, x + 8, dy, 0xFFE2E8F0, false);
+
+        int rx = x + colW + colGap;
+        drawCard(ctx, rx, y, colW, cardH);
+        ctx.drawString(this.font, "§e§lЗа неделю", rx + 8, y + 7, 0xFFFFFFFF, true);
+        ctx.drawString(this.font, "§7С пн: §f" + AutoModerClient.config.statsWeekKey, rx + 8, y + 20, 0xFF94A3B8, false);
+        ctx.fill(rx + 8, y + 31, rx + colW - 8, y + 32, 0x881E293B);
+
+        int wy = y + 38;
+        ctx.drawString(this.font, "§7Онлайн: §a" + AutoModerClient.formatDurationRussian(AutoModerClient.config.weeklyPlaytimeMs), rx + 8, wy, 0xFFE2E8F0, false);
+        wy += 15;
+        ctx.drawString(this.font, "§7Банов: §c" + AutoModerClient.config.weeklyBans, rx + 8, wy, 0xFFE2E8F0, false);
+        wy += 15;
+        ctx.drawString(this.font, "§7Мутов: §e" + AutoModerClient.config.weeklyMutes, rx + 8, wy, 0xFFE2E8F0, false);
+        wy += 15;
+        ctx.drawString(this.font, "§7Проверок 5.1: §b" + AutoModerClient.config.weeklyChecks, rx + 8, wy, 0xFFE2E8F0, false);
+    }
+
+    private void renderNotesTab(GuiGraphics ctx, int x, int y, int w) {
+        drawCard(ctx, x, y, w, (winY + winH - 12) - y);
+        ctx.drawString(this.font, "§fОбщие заметки (/note <ник> <текст>, /delnote, /notes):", x + 8, y + 7, 0xFFFFFFFF, true);
+
+        Collection<DatabaseManager.PlayerNote> notes = DatabaseManager.getAllNotesSnapshot();
+        int ny = y + 48;
+        if (notes.isEmpty()) {
+            ctx.drawString(this.font, "§7Список заметок пока пуст.", x + 8, ny, 0xFF94A3B8, false);
+        } else {
+            int shown = 0;
+            for (DatabaseManager.PlayerNote n : notes) {
+                if (shown >= 8) break;
+                ctx.drawString(this.font, "§d• §e" + n.nick() + "§7: §f" + n.text() + " §8(" + n.author() + ")", x + 8, ny, 0xFFE2E8F0, false);
+                ny += 13;
+                shown++;
+            }
+        }
+    }
+
+    private void renderSettingsTab(GuiGraphics ctx, int x, int y, int w) {
+        drawCard(ctx, x, y, w, (winY + winH - 12) - y);
+    }
+
+    private void renderLogsTab(GuiGraphics ctx, int x, int y, int w) {
+        drawCard(ctx, x, y, w, (winY + winH - 12) - y);
+        ctx.drawString(this.font, "§fПоследние действия мода:", x + 8, y + 7, 0xFFFFFFFF, true);
+
+        int ly = y + 22;
+        synchronized (AutoModerClient.actionLogs) {
+            if (AutoModerClient.actionLogs.isEmpty()) {
+                ctx.drawString(this.font, "§7Лог действий пока пуст.", x + 8, ly, 0xFF94A3B8, false);
             } else {
-                int border = hovered ? b.hoverBorder() : b.border();
-                if ((border >>> 24) > 0) {
-                    drawBorder(graphics, b.x(), b.y(), b.w(), b.h(), border);
+                int max = Math.min(10, AutoModerClient.actionLogs.size());
+                for (int i = 0; i < max; i++) {
+                    AutoModerClient.ActionLogEntry e = AutoModerClient.actionLogs.get(i);
+                    ctx.drawString(this.font, "§8[" + e.time() + "] §e" + e.nick() + " §c[" + e.rule() + "] §7→ §f" + e.command(), x + 8, ly, 0xFFE2E8F0, false);
+                    ly += 13;
                 }
-                int tw = this.font.width(b.label());
-                int tx = b.x() + (b.w() - tw) / 2;
-                int ty = b.y() + (b.h() - 8) / 2;
-                graphics.text(this.font, b.label(), tx, ty, b.textColor(), false);
             }
         }
     }
 
-    private void renderOverview(GuiGraphicsExtractor graphics, int cx, int cw) {
-        drawCard(graphics, cx, winY + 44, cw, 42);
-        graphics.text(this.font, "Статус базы данных", cx + 12, winY + 52, COL_TEXT_PRIMARY, false);
-        int stateColor = DatabaseManager.isAuthorized() ? COL_SUCCESS : COL_DANGER;
-        graphics.text(this.font, DatabaseManager.getDetailedStatus(), cx + 12, winY + 65, stateColor, false);
-
-        int gap = 8;
-        int cardW = (cw - gap * 2) / 3;
-        int statsY = winY + 94;
-
-        drawCard(graphics, cx, statsY, cardW, 44);
-        drawRulesIcon(graphics, cx + 10, statsY + 9, COL_ACCENT);
-        graphics.text(this.font, "5.12–5.15", cx + 25, statsY + 9, COL_TEXT_PRIMARY, false);
-        graphics.text(this.font, "Листы + снятие", cx + 10, statsY + 26, COL_TEXT_MUTED, false);
-
-        int c2x = cx + cardW + gap;
-        drawCard(graphics, c2x, statsY, cardW, 44);
-        drawChatIcon(graphics, c2x + 10, statsY + 9, COL_SUCCESS);
-        graphics.text(this.font, "6.1–7.7", c2x + 25, statsY + 9, COL_TEXT_PRIMARY, false);
-        graphics.text(this.font, "Чат (+realname)", c2x + 10, statsY + 26, COL_TEXT_MUTED, false);
-
-        int c3x = cx + (cardW + gap) * 2;
-        drawCard(graphics, c3x, statsY, cardW, 44);
-        drawKeyIcon(graphics, c3x + 10, statsY + 9, COL_WARNING);
-        String keysLabel = trimText(AutoModerClient.getMenuKeyName() + " / " + AutoModerClient.getToggleKeyName(), 12);
-        graphics.text(this.font, keysLabel, c3x + 25, statsY + 9, COL_TEXT_PRIMARY, false);
-        graphics.text(this.font, "Меню / Пауза", c3x + 10, statsY + 26, COL_TEXT_MUTED, false);
-
-        int featY = winY + 146;
-        drawCard(graphics, cx, featY, cw, 128);
-        graphics.text(this.font, "Активные модули (Survival 26.3)", cx + 12, featY + 10, COL_TEXT_PRIMARY, false);
-
-        String waitInfo = AutoModerClient.config.waitForReason
-                ? "ВКЛ (" + AutoModerClient.config.waitSeconds + " с)"
-                : "ВЫКЛ (сразу бан)";
-
-        String[] items = {
-                "5.12–5.15: Бан 4ч/2ч/1ч/30м + /unban|/unmute|/unwarn • 2-я строка: " + waitInfo,
-                "Чат и причины: 6.1 (оск/угрозы), 6.3 (родные), 7.4, 7.5, 7.7",
-                "5.3 (/alts): автобан проверяемого игрока при копировании",
-                "/ww (ДС: " + trimText(AutoModerClient.getDiscordNick(), 16) + "): /tpohere + вызов в чат"
-        };
-        for (int i = 0; i < items.length; i++) {
-            int iy = featY + 30 + i * 22;
-            drawCheckIcon(graphics, cx + 12, iy, COL_SUCCESS);
-            graphics.text(this.font, items[i], cx + 25, iy, COL_TEXT_MUTED, false);
-        }
+    private void renderRulesTab(GuiGraphics ctx, int x, int y, int w) {
+        drawCard(ctx, x, y, w, (winY + winH - 12) - y);
+        int ry = y + 7;
+        ctx.drawText(this.font, "§fЗапрещённые пункты для донатеров (Авто-Дон):", x + 8, ry, 0xFFFFFFFF, true);
+        ry += 15;
+        ctx.drawString(this.font, "§eВсе: §f1.0 – 5.0 (запрещены полностью)", x + 8, ry, 0xFFE2E8F0, false);
+        ry += 14;
+        ctx.drawString(this.font, "§cБан (5.12, 4h): §f5.2–5.4, 5.17, 5.19, 6.1, 6.4, 7.1–7.3, 8.2", x + 8, ry, 0xFFE2E8F0, false);
+        ry += 14;
+        ctx.drawString(this.font, "§6Мут (5.13, 2h): §f5.1–5.10, 5.12–5.16, 5.18–5.19, 6.2–6.4, 7.4–10.0", x + 8, ry, 0xFFE2E8F0, false);
+        ry += 14;
+        ctx.drawString(this.font, "§bКик (5.14, 1h) / Варн (5.15, 30m): §f5.1–5.7, 5.9–5.10, 5.12–5.19, 6.1–10.0", x + 8, ry, 0xFFE2E8F0, false);
+        ry += 18;
+        ctx.drawString(this.font, "§aКоманды: §f/ipcheck, /note, /delnote, /notes, /qq, /ww, /wwban", x + 8, ry, 0xFF94A3B8, false);
     }
 
-    private void renderSettings(GuiGraphicsExtractor graphics, int cx, int cw) {
-        drawCard(graphics, cx, winY + 40, cw, 46);
-        String regTitle = "Ник хелпера (" + DatabaseManager.getDetailedStatus() + ")";
-        int titleCol = DatabaseManager.isAuthorized() ? COL_SUCCESS : COL_WARNING;
-        graphics.text(this.font, regTitle, cx + 10, winY + 47, titleCol, false);
-
-        drawCard(graphics, cx, winY + 90, cw, 46);
-        graphics.text(this.font, "Discord для вызова на проверку (/ww)", cx + 10, winY + 97, COL_ACCENT, false);
-
-        drawCard(graphics, cx, winY + 140, cw, 28);
-        graphics.text(this.font, "Мониторинг буфера обмена", cx + 10, winY + 150, COL_TEXT_PRIMARY, false);
-
-        drawCard(graphics, cx, winY + 172, cw, 28);
-        graphics.text(this.font, "Ожидание 2-й строки причины наказания", cx + 10, winY + 182, COL_TEXT_PRIMARY, false);
-
-        drawCard(graphics, cx, winY + 204, cw, 28);
-        graphics.text(this.font, "Время ожидания второй строки (сек.)", cx + 10, winY + 214, COL_TEXT_PRIMARY, false);
-        String secStr = AutoModerClient.config.waitSeconds + "с";
-        int sw = this.font.width(secStr);
-        graphics.text(this.font, secStr, cx + cw - 51 - sw / 2, winY + 214, COL_ACCENT, false);
-
-        drawCard(graphics, cx, winY + 236, cw, 44);
-        graphics.text(this.font, "Горячие клавиши:", cx + 10, winY + 245, COL_TEXT_PRIMARY, false);
-        graphics.text(this.font, "Кликните кнопку справа", cx + 10, winY + 261, COL_TEXT_MUTED, false);
+    private void drawCard(GuiGraphics ctx, int x, int y, int w, int h) {
+        ctx.fill(x, y, x + w, y + h, 0x77131926);
+        ctx.fill(x, y, x + w, y + 1, 0x881E293B);
+        ctx.fill(x, y + h - 1, x + w, y + h, 0x881E293B);
+        ctx.fill(x, y, x + 1, y + h, 0x881E293B);
+        ctx.fill(x + w - 1, y, x + w, y + h, 0x881E293B);
     }
 
-    private void renderRules(GuiGraphicsExtractor graphics, int cx, int cw) {
-        int visible = Math.min(8, Math.max(0, AUTO_RULES.size() - rulesOffset));
-        for (int i = 0; i < visible; i++) {
-            RuleEntry entry = AUTO_RULES.get(rulesOffset + i);
-            int ry = winY + 42 + i * 31;
-            drawCard(graphics, cx, ry, cw, 27);
-
-            graphics.fill(cx + 6, ry + 6, cx + 56, ry + 21, COL_ACCENT_SOFT);
-            graphics.text(this.font, entry.code(), cx + 10, ry + 9, COL_ACCENT, false);
-
-            graphics.text(this.font, entry.title(), cx + 62, ry + 9, COL_TEXT_PRIMARY, false);
-
-            int aw = this.font.width(entry.action());
-            graphics.text(this.font, entry.action(), cx + cw - aw - 8, ry + 9, COL_WARNING, false);
-        }
-    }
-
-    private static void drawCard(GuiGraphicsExtractor gfx, int x, int y, int w, int h) {
-        gfx.fill(x, y, x + w, y + h, COL_CARD_BG);
-        drawBorder(gfx, x, y, w, h, COL_BORDER);
-    }
-
-    private static void drawBorder(GuiGraphicsExtractor gfx, int x, int y, int w, int h, int color) {
-        gfx.fill(x, y, x + w, y + 1, color);
-        gfx.fill(x, y + h - 1, x + w, y + h, color);
-        gfx.fill(x, y, x + 1, y + h, color);
-        gfx.fill(x + w - 1, y, x + w, y + h, color);
-    }
-
-    private static String trimText(String text, int maxChars) {
-        if (text.length() <= maxChars) return text;
-        return text.substring(0, Math.max(0, maxChars - 1)) + "…";
-    }
-
-    private static void drawShieldIcon(GuiGraphicsExtractor gfx, int x, int y, int col) {
-        gfx.fill(x + 2, y + 1, x + 10, y + 3, col);
-        gfx.fill(x + 1, y + 3, x + 11, y + 8, col);
-        gfx.fill(x + 2, y + 8, x + 10, y + 10, col);
-        gfx.fill(x + 4, y + 10, x + 8, y + 12, col);
-        gfx.fill(x + 5, y + 12, x + 7, y + 13, col);
-    }
-
-    private static void drawHomeIcon(GuiGraphicsExtractor gfx, int x, int y, int col) {
-        gfx.fill(x + 4, y + 1, x + 6, y + 2, col);
-        gfx.fill(x + 3, y + 2, x + 7, y + 3, col);
-        gfx.fill(x + 2, y + 3, x + 8, y + 4, col);
-        gfx.fill(x + 1, y + 4, x + 9, y + 5, col);
-        gfx.fill(x + 2, y + 5, x + 8, y + 9, col);
-        gfx.fill(x + 4, y + 6, x + 6, y + 9, COL_SIDEBAR_BG);
-    }
-
-    private static void drawSettingsIcon(GuiGraphicsExtractor gfx, int x, int y, int col) {
-        gfx.fill(x + 4, y, x + 6, y + 10, col);
-        gfx.fill(x, y + 4, x + 10, y + 6, col);
-        gfx.fill(x + 2, y + 2, x + 8, y + 8, col);
-        gfx.fill(x + 4, y + 4, x + 6, y + 6, COL_SIDEBAR_BG);
-    }
-
-    private static void drawRulesIcon(GuiGraphicsExtractor gfx, int x, int y, int col) {
-        drawBorder(gfx, x + 1, y, 8, 10, col);
-        gfx.fill(x + 3, y + 2, x + 7, y + 3, col);
-        gfx.fill(x + 3, y + 4, x + 7, y + 5, col);
-        gfx.fill(x + 3, y + 6, x + 6, y + 7, col);
-    }
-
-    private static void drawUserIcon(GuiGraphicsExtractor gfx, int x, int y, int col) {
-        gfx.fill(x + 3, y + 1, x + 7, y + 4, col);
-        gfx.fill(x + 2, y + 5, x + 8, y + 6, col);
-        gfx.fill(x + 1, y + 6, x + 9, y + 9, col);
-    }
-
-    private static void drawChatIcon(GuiGraphicsExtractor gfx, int x, int y, int col) {
-        gfx.fill(x + 1, y + 1, x + 9, y + 7, col);
-        gfx.fill(x + 2, y + 7, x + 4, y + 9, col);
-    }
-
-    private static void drawKeyIcon(GuiGraphicsExtractor gfx, int x, int y, int col) {
-        drawBorder(gfx, x + 1, y + 2, 4, 4, col);
-        gfx.fill(x + 5, y + 3, x + 9, y + 4, col);
-        gfx.fill(x + 7, y + 4, x + 8, y + 6, col);
-        gfx.fill(x + 8, y + 4, x + 9, y + 6, col);
-    }
-
-    private static void drawCheckIcon(GuiGraphicsExtractor gfx, int x, int y, int col) {
-        gfx.fill(x + 1, y + 4, x + 2, y + 6, col);
-        gfx.fill(x + 2, y + 5, x + 4, y + 7, col);
-        gfx.fill(x + 4, y + 4, x + 5, y + 6, col);
-        gfx.fill(x + 5, y + 3, x + 6, y + 5, col);
-        gfx.fill(x + 6, y + 2, x + 7, y + 4, col);
-        gfx.fill(x + 7, y + 1, x + 8, y + 3, col);
+    @Override
+    public boolean isPauseScreen() {
+        return false;
     }
 }
