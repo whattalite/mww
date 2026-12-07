@@ -104,81 +104,118 @@ public class DatabaseManager {
         return CompletableFuture.supplyAsync(() -> {
             try {
                 String localHwid = getMachineHwid();
-                String resolvedBranch = "/users/";
-                String resolvedKey = keyLower;
-                JsonElement targetElement = fetchNodeIgnoreCase("/users", nick);
 
-                if (targetElement == null || targetElement.isJsonNull()) {
-                    resolvedBranch = "/helpers/";
-                    targetElement = fetchNodeIgnoreCase("/helpers", nick);
+                // 1. Проверяем, есть ли ник в списке хелперов (/helpers или /users)
+                JsonElement helperEl = fetchNodeIgnoreCase("/helpers", nick);
+                String sourceBranch = "/helpers/";
+                if (helperEl == null || helperEl.isJsonNull()) {
+                    helperEl = fetchNodeIgnoreCase("/users", nick);
+                    sourceBranch = "/users/";
                 }
 
-                if (targetElement == null || targetElement.isJsonNull()) {
+                if (helperEl == null || helperEl.isJsonNull()) {
                     authState = AuthState.NOT_FOUND;
-                    detailedStatus = "Ник не найден ни в /users, ни в /helpers";
+                    detailedStatus = "Ник не найден в списке хелперов";
                     return authState;
                 }
 
-                // Определяем точный ключ для PATCH
-                String exactKey = findExactKeyInBranch(resolvedBranch.substring(0, resolvedBranch.length() - 1), nick);
-                if (exactKey != null) {
-                    resolvedKey = exactKey;
-                }
-                String targetUrl = FIREBASE_URL + resolvedBranch + encodePath(resolvedKey) + ".json";
-
-                JsonObject userObj = new JsonObject();
-                if (targetElement.isJsonObject()) {
-                    userObj = targetElement.getAsJsonObject();
-                } else if (targetElement.isJsonPrimitive()) {
-                    if (targetElement.getAsJsonPrimitive().isBoolean() && !targetElement.getAsBoolean()) {
-                        authState = AuthState.NOT_FOUND;
-                        detailedStatus = "Доступ отключён";
-                        return authState;
+                boolean allowed = true;
+                String legacyHwid = "";
+                if (helperEl.isJsonObject()) {
+                    JsonObject obj = helperEl.getAsJsonObject();
+                    allowed = !obj.has("allowed") || obj.get("allowed").getAsBoolean();
+                    if (obj.has("hwid") && !obj.get("hwid").isJsonNull()) {
+                        legacyHwid = obj.get("hwid").getAsString().trim();
                     }
-                    userObj.addProperty("allowed", true);
-                    userObj.addProperty("hwid", "");
+                } else if (helperEl.isJsonPrimitive() && helperEl.getAsJsonPrimitive().isBoolean()) {
+                    allowed = helperEl.getAsBoolean();
                 }
 
-                boolean allowed = !userObj.has("allowed") || userObj.get("allowed").getAsBoolean();
                 if (!allowed) {
                     authState = AuthState.NOT_FOUND;
-                    detailedStatus = "Доступ отключён (allowed=false)";
+                    detailedStatus = "Доступ для ника отключён";
                     return authState;
                 }
 
-                String savedHwid = (userObj.has("hwid") && !userObj.get("hwid").isJsonNull())
-                        ? userObj.get("hwid").getAsString().trim()
-                        : "";
+                // 2. Проверяем оккупацию ника в /bindings/<nick>.json
+                String bindingUrl = FIREBASE_URL + "/bindings/" + encodePath(keyLower) + ".json";
+                HttpRequest bindGet = HttpRequest.newBuilder(URI.create(bindingUrl))
+                        .timeout(Duration.ofSeconds(8))
+                        .GET()
+                        .build();
+                HttpResponse<String> bindResp = HTTP.send(bindGet, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                if (bindResp.statusCode() != 200) {
+                    authState = AuthState.ERROR;
+                    detailedStatus = "HTTP " + bindResp.statusCode() + " при проверке привязки";
+                    return authState;
+                }
 
-                if (savedHwid.isEmpty()) {
-                    JsonObject patch = new JsonObject();
-                    patch.addProperty("hwid", localHwid);
-                    patch.addProperty("nick", nick);
-                    patch.addProperty("allowed", true);
-                    patch.addProperty("lastLogin", System.currentTimeMillis());
+                boolean isOccupied = false;
+                String boundHwid = legacyHwid;
 
-                    HttpRequest patchReq = HttpRequest.newBuilder(URI.create(targetUrl))
+                String bindBody = bindResp.body();
+                if (bindBody != null && !bindBody.equals("null") && !bindBody.isBlank()) {
+                    JsonElement bindEl = JsonParser.parseString(bindBody);
+                    if (bindEl.isJsonObject()) {
+                        JsonObject bObj = bindEl.getAsJsonObject();
+                        isOccupied = bObj.has("occupied") && bObj.get("occupied").getAsBoolean();
+                        if (bObj.has("hwid") && !bObj.get("hwid").isJsonNull()) {
+                            String h = bObj.get("hwid").getAsString().trim();
+                            if (!h.isEmpty()) {
+                                boundHwid = h;
+                            }
+                        }
+                    }
+                }
+
+                // 3. Если ник уже оккупирован и HWID не совпадает с текущим ПК — жёсткий отказ
+                if ((isOccupied || !boundHwid.isEmpty()) && !boundHwid.equals(localHwid)) {
+                    authState = AuthState.HWID_MISMATCH;
+                    detailedStatus = "Ник уже оккупирован другим ПК";
+                    return authState;
+                }
+
+                // 4. Оккупируем ник за текущим ПК (если ещё не был закреплён)
+                if (!isOccupied || boundHwid.isEmpty()) {
+                    JsonObject bindPayload = new JsonObject();
+                    bindPayload.addProperty("nick", nick);
+                    bindPayload.addProperty("hwid", localHwid);
+                    bindPayload.addProperty("occupied", true);
+                    bindPayload.addProperty("claimedAt", System.currentTimeMillis());
+
+                    HttpRequest putReq = HttpRequest.newBuilder(URI.create(bindingUrl))
                             .timeout(Duration.ofSeconds(8))
                             .header("Content-Type", "application/json")
-                            .method("PATCH", HttpRequest.BodyPublishers.ofString(GSON.toJson(patch), StandardCharsets.UTF_8))
+                            .PUT(HttpRequest.BodyPublishers.ofString(GSON.toJson(bindPayload), StandardCharsets.UTF_8))
                             .build();
-                    HttpResponse<String> patchResp = HTTP.send(patchReq, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-                    if (patchResp.statusCode() < 200 || patchResp.statusCode() >= 300) {
+                    HttpResponse<String> putResp = HTTP.send(putReq, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                    if (putResp.statusCode() < 200 || putResp.statusCode() >= 300) {
                         authState = AuthState.ERROR;
-                        detailedStatus = "Ошибка записи HWID (HTTP " + patchResp.statusCode() + ")";
+                        detailedStatus = "Не удалось закрепить ник (HTTP " + putResp.statusCode() + ")";
                         return authState;
                     }
-                } else if (!savedHwid.equals(localHwid)) {
-                    authState = AuthState.HWID_MISMATCH;
-                    detailedStatus = "Ник уже привязан к другому ПК";
-                    return authState;
+
+                    if (helperEl.isJsonObject()) {
+                        String exactKey = findExactKeyInBranch(sourceBranch.substring(0, sourceBranch.length() - 1), nick);
+                        if (exactKey != null) {
+                            JsonObject patch = new JsonObject();
+                            patch.addProperty("hwid", localHwid);
+                            patch.addProperty("occupied", true);
+                            HttpRequest patchReq = HttpRequest.newBuilder(URI.create(FIREBASE_URL + sourceBranch + encodePath(exactKey) + ".json"))
+                                    .timeout(Duration.ofSeconds(6))
+                                    .header("Content-Type", "application/json")
+                                    .method("PATCH", HttpRequest.BodyPublishers.ofString(GSON.toJson(patch), StandardCharsets.UTF_8))
+                                    .build();
+                            HTTP.send(patchReq, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                        }
+                    }
                 }
 
                 AutoModerClient.config.myNick = nick;
                 AutoModerClient.saveConfig();
                 helpersCache.add(keyLower);
                 authState = AuthState.AUTHORIZED;
-                detailedStatus = "Авторизован";
+                detailedStatus = "Авторизован (ник закреплён)";
 
                 syncAllAsync();
                 return authState;
@@ -186,6 +223,36 @@ public class DatabaseManager {
                 authState = AuthState.ERROR;
                 detailedStatus = e.getClass().getSimpleName() + (e.getMessage() != null ? ": " + e.getMessage() : "");
                 return authState;
+            }
+        });
+    }
+
+    public static void adminUnlockNick(String nick) {
+        if (nick == null || nick.isBlank()) return;
+        String keyLower = nick.trim().toLowerCase(Locale.ROOT);
+        CompletableFuture.runAsync(() -> {
+            try {
+                HttpRequest delBind = HttpRequest.newBuilder(URI.create(FIREBASE_URL + "/bindings/" + encodePath(keyLower) + ".json"))
+                        .timeout(Duration.ofSeconds(6))
+                        .DELETE()
+                        .build();
+                HTTP.send(delBind, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+
+                JsonObject patch = new JsonObject();
+                patch.addProperty("hwid", "");
+                patch.addProperty("occupied", false);
+                for (String branch : List.of("/helpers", "/users")) {
+                    String exactKey = findExactKeyInBranch(branch, nick.trim());
+                    if (exactKey != null) {
+                        HttpRequest patchReq = HttpRequest.newBuilder(URI.create(FIREBASE_URL + branch + "/" + encodePath(exactKey) + ".json"))
+                                .timeout(Duration.ofSeconds(6))
+                                .header("Content-Type", "application/json")
+                                .method("PATCH", HttpRequest.BodyPublishers.ofString(GSON.toJson(patch), StandardCharsets.UTF_8))
+                                .build();
+                        HTTP.send(patchReq, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                    }
+                }
+            } catch (Exception ignored) {
             }
         });
     }
@@ -215,7 +282,6 @@ public class DatabaseManager {
                 if (item != null && item.isJsonPrimitive() && item.getAsString().trim().equalsIgnoreCase(nick)) {
                     JsonObject obj = new JsonObject();
                     obj.addProperty("allowed", true);
-                    obj.addProperty("hwid", "");
                     return obj;
                 }
             }
@@ -248,8 +314,8 @@ public class DatabaseManager {
     public static CompletableFuture<Void> syncAllAsync() {
         return CompletableFuture.runAsync(() -> {
             Set<String> freshHelpers = new HashSet<>();
-            loadHelpersFromBranch("/users.json", freshHelpers);
             loadHelpersFromBranch("/helpers.json", freshHelpers);
+            loadHelpersFromBranch("/users.json", freshHelpers);
             if (!freshHelpers.isEmpty()) {
                 helpersCache.clear();
                 helpersCache.addAll(freshHelpers);
@@ -378,25 +444,24 @@ public class DatabaseManager {
 
         CompletableFuture.runAsync(() -> {
             try {
-                String url = FIREBASE_URL + "/users/" + encodePath(key) + ".json";
+                String helperUrl = FIREBASE_URL + "/helpers/" + encodePath(key) + ".json";
+                String userUrl = FIREBASE_URL + "/users/" + encodePath(key) + ".json";
+                String bindUrl = FIREBASE_URL + "/bindings/" + encodePath(key) + ".json";
                 if (add) {
-                    JsonObject obj = new JsonObject();
-                    obj.addProperty("nick", cleanNick);
-                    obj.addProperty("allowed", true);
-                    obj.addProperty("hwid", "");
-
-                    HttpRequest req = HttpRequest.newBuilder(URI.create(url))
+                    HttpRequest req = HttpRequest.newBuilder(URI.create(helperUrl))
                             .timeout(Duration.ofSeconds(6))
                             .header("Content-Type", "application/json")
-                            .PUT(HttpRequest.BodyPublishers.ofString(GSON.toJson(obj), StandardCharsets.UTF_8))
+                            .PUT(HttpRequest.BodyPublishers.ofString("true", StandardCharsets.UTF_8))
                             .build();
                     HTTP.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
                 } else {
-                    HttpRequest req = HttpRequest.newBuilder(URI.create(url))
-                            .timeout(Duration.ofSeconds(6))
-                            .DELETE()
-                            .build();
-                    HTTP.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                    for (String u : List.of(helperUrl, userUrl, bindUrl)) {
+                        HttpRequest req = HttpRequest.newBuilder(URI.create(u))
+                                .timeout(Duration.ofSeconds(6))
+                                .DELETE()
+                                .build();
+                        HTTP.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                    }
                 }
             } catch (Exception ignored) {
             }
