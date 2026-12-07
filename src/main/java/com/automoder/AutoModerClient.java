@@ -19,6 +19,7 @@ import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.multiplayer.PlayerInfo;
+import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
@@ -29,7 +30,6 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.phys.Vec3;
-import org.lwjgl.glfw.GLFW;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -586,6 +586,8 @@ public class AutoModerClient implements ClientModInitializer {
     }
 
     private static final Map<UUID, RadarTrack> radarTracks = new ConcurrentHashMap<>();
+    private static Method cachedMainCameraMethod = null;
+    private static boolean mainCameraMethodSearched = false;
     private static Method cachedCameraPosMethod = null;
     private static boolean cameraPosMethodSearched = false;
     private static Field cachedSwingingField = null;
@@ -602,17 +604,20 @@ public class AutoModerClient implements ClientModInitializer {
                 Identifier.fromNamespaceAndPath(MOD_ID, "general")
         );
 
+        int f8Code = InputConstants.getKey("key.keyboard.f8").getValue();
+        int leftAltCode = InputConstants.getKey("key.keyboard.left.alt").getValue();
+
         toggleModKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.automoder.toggle",
                 InputConstants.Type.KEYBOARD,
-                GLFW.GLFW_KEY_F8,
+                f8Code,
                 modCategory
         ));
 
         openMenuKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.automoder.menu",
                 InputConstants.Type.KEYBOARD,
-                GLFW.GLFW_KEY_LEFT_ALT,
+                leftAltCode,
                 modCategory
         ));
 
@@ -1390,9 +1395,6 @@ public class AutoModerClient implements ClientModInitializer {
     }
 
     private static void sendClickableBanPrompt(String prefixMsg, String targetNick, String reason) {
-        Minecraft client = Minecraft.getInstance();
-        if (client == null || client.gui == null) return;
-
         String cmd = "/wwban " + targetNick + " " + reason;
         MutableComponent base = Component.literal("§8[§6AutoModer§8] §r" + prefixMsg);
         MutableComponent btn = Component.literal("§c§l[ЗАБАНИТЬ ПО 5.1]");
@@ -1406,7 +1408,7 @@ public class AutoModerClient implements ClientModInitializer {
         }
 
         base.append(btn).append(Component.literal(" §8(" + cmd + ")"));
-        client.gui.getChat().addMessage(base);
+        sendClientChatComponent(base);
     }
 
     private static ClickEvent createRunCommandClickEvent(String command) {
@@ -1421,6 +1423,7 @@ public class AutoModerClient implements ClientModInitializer {
             for (Constructor<?> ctor : ClickEvent.class.getDeclaredConstructors()) {
                 Class<?>[] p = ctor.getParameterTypes();
                 if (p.length == 2 && p[1] == String.class) {
+                    @SuppressWarnings({"unchecked", "rawtypes"})
                     Object actionEnum = Enum.valueOf((Class<Enum>) p[0], "RUN_COMMAND");
                     ctor.setAccessible(true);
                     return (ClickEvent) ctor.newInstance(actionEnum, command);
@@ -1525,17 +1528,14 @@ public class AutoModerClient implements ClientModInitializer {
         String clean = stripFormatting(clip).trim();
         if (clean.isEmpty()) return;
 
-        // 1. Скопированное наказание (из чата — мгновенная выдача + снятие; из листов — с проверкой причины и /hist)
         if (tryHandleCopiedPunishmentFromClipboard(clean, now)) {
             return;
         }
 
-        // 2. Сканирование IP для 5.3
         if (tryStart53FromScanText(clean)) {
             return;
         }
 
-        // 3. Обычные сообщения игроков в чате (6.1, 6.2, 6.3, 7.3, 7.4, 7.5, 7.7, 9.8, 5.1)
         String[] lines = clean.split("\\R");
         for (String line : lines) {
             String trimmed = line.trim();
@@ -1643,7 +1643,6 @@ public class AutoModerClient implements ClientModInitializer {
         String port = extractServerPort(singleLine);
         String portSuffix = (port != null && !port.isEmpty()) ? " server:" + port : "";
 
-        // ВЕТКА 1: Скопировано прямо из ЧАТА -> сразу баним донатера и снимаем наказание с жертвы (без /hist и без проверки причины)
         if (!isFromPunishmentList) {
             markAutoDonatorHandled(issuerNick, victimNick, now);
             String banCmd = "ban " + issuerNick + " " + actionType.duration + " " + actionType.ruleCode + portSuffix;
@@ -1656,7 +1655,6 @@ public class AutoModerClient implements ClientModInitializer {
             return true;
         }
 
-        // ВЕТКА 2: Скопировано из ЛИСТА наказаний -> проверяем причину и сверяем /hist
         String reason = "";
         Matcher quotedReasonM = Pattern.compile("(?:Причина|по\\s+причине)\\s*:?\\s*'([^']*)'", Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE).matcher(singleLine);
         if (quotedReasonM.find()) {
@@ -1869,7 +1867,6 @@ public class AutoModerClient implements ClientModInitializer {
         String reason = cleanReasonText(rawReason);
         String prefix = fromClipboard ? "§b[Лист-Буфер]" : "§e[Авто-Дон]";
 
-        // 1. Проверка выдачи 5.12 / 5.13 / 5.14 / 5.15 через /shist жертвы
         Matcher rule512M = DONATOR_PUNISH_RULE_PATTERN.matcher(reason);
         if (rule512M.find()) {
             String issuedCode = rule512M.group();
@@ -1891,7 +1888,6 @@ public class AutoModerClient implements ClientModInitializer {
             return true;
         }
 
-        // 2. Проверка 5.8 (бан без предварительного /warn или /kick в /hist)
         if (actionType == DonatorActionType.BAN && containsRuleNumber(reason, "5.8")) {
             if (pendingSpecialCheck != null) return true;
             pendingSpecialCheck = new PendingSpecialDonatorCheck(
@@ -1902,7 +1898,6 @@ public class AutoModerClient implements ClientModInitializer {
             return true;
         }
 
-        // 3. Проверка 5.9 (запрещённые порты surv-1, surv-4, surv-5, surv-7)
         if (actionType == DonatorActionType.BAN && containsRuleNumber(reason, "5.9")) {
             if (targetPort != null && !targetPort.isEmpty()) {
                 if (FORBIDDEN_59_PORTS.contains(targetPort.toLowerCase(Locale.ROOT))) {
@@ -1920,7 +1915,6 @@ public class AutoModerClient implements ClientModInitializer {
             return true;
         }
 
-        // 4. Проверка 5.10 (траперство / Creative+)
         String lowerReason = reason.toLowerCase(Locale.ROOT);
         if (actionType == DonatorActionType.BAN && (containsRuleNumber(reason, "5.10") || lowerReason.contains("трапер") || lowerReason.contains("трапк"))) {
             if (pendingSpecialCheck != null) return true;
@@ -1932,19 +1926,16 @@ public class AutoModerClient implements ClientModInitializer {
             return true;
         }
 
-        // 5. Причина не указана
         if (reason.isEmpty() || reason.equalsIgnoreCase("Причина не указана!")) {
             startDonatorHistVerification(donatorNick, victimNick, actionType, null, "причина не указана", targetPort, resolvedDate, resolvedDateTime, alreadyRevoked, now);
             return true;
         }
 
-        // 6. В причине оскорбления/маты/упоминание родных/пиар
         if (hasRuleViolationTextOnly(reason)) {
             startDonatorHistVerification(donatorNick, victimNick, actionType, null, "нарушение в причине: «" + reason + "»", targetPort, resolvedDate, resolvedDateTime, alreadyRevoked, now);
             return true;
         }
 
-        // 7. Проверка пунктов правил (1.0–5.0, запрещённые для бан/мут/кик/варн)
         Matcher rm = RULE_NUMBER_EXTRACT.matcher(reason);
         boolean hasRuleNumber = false;
         while (rm.find()) {
@@ -1956,7 +1947,6 @@ public class AutoModerClient implements ClientModInitializer {
             }
         }
 
-        // 8. Произвольный некорректный текст вместо пункта правил или разрешённых слов
         if (!hasRuleNumber && !VALID_WORD_REASONS.matcher(reason).matches()) {
             startDonatorHistVerification(donatorNick, victimNick, actionType, null, "некорректная причина: «" + reason + "»", targetPort, resolvedDate, resolvedDateTime, alreadyRevoked, now);
             return true;
@@ -2535,7 +2525,7 @@ public class AutoModerClient implements ClientModInitializer {
             }
         } catch (Exception ignored) {
         }
-        return entity.getAttackAnim(1.0f) > 0.0f;
+        return false;
     }
 
     private static int getEntitySwingTime(LivingEntity entity) {
@@ -2545,8 +2535,7 @@ public class AutoModerClient implements ClientModInitializer {
             }
         } catch (Exception ignored) {
         }
-        float anim = entity.getAttackAnim(1.0f);
-        return (anim > 0.0f && anim < 0.25f) ? 1 : 0;
+        return 0;
     }
 
     private void addRadarScore(RadarTrack track, String name, double delta) {
@@ -2667,7 +2656,7 @@ public class AutoModerClient implements ClientModInitializer {
     }
 
     private void renderCheatRadarPlates(GuiGraphicsExtractor ctx, Minecraft client) {
-        Camera camera = client.gameRenderer.getMainCamera();
+        Camera camera = resolveMainCamera(client.gameRenderer);
         if (camera == null) return;
 
         Vec3 camPos = getCameraPosition(camera, client);
@@ -2746,6 +2735,26 @@ public class AutoModerClient implements ClientModInitializer {
             ctx.fill(boxX + boxW - 1, boxY, boxX + boxW, boxY + boxH, borderColor);
             ctx.text(client.font, label, sx - textW / 2, boxY + 2, 0xFFFFFFFF, true);
         }
+    }
+
+    private static Camera resolveMainCamera(GameRenderer gameRenderer) {
+        if (gameRenderer == null) return null;
+        try {
+            if (!mainCameraMethodSearched) {
+                mainCameraMethodSearched = true;
+                for (Method m : GameRenderer.class.getMethods()) {
+                    if (m.getParameterCount() == 0 && m.getReturnType() == Camera.class) {
+                        cachedMainCameraMethod = m;
+                        break;
+                    }
+                }
+            }
+            if (cachedMainCameraMethod != null) {
+                return (Camera) cachedMainCameraMethod.invoke(gameRenderer);
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
     }
 
     private static Vec3 getCameraPosition(Camera camera, Minecraft client) {
@@ -2885,11 +2894,16 @@ public class AutoModerClient implements ClientModInitializer {
         }
     }
 
-    public static void info(String msg) {
+    private static void sendClientChatComponent(Component comp) {
         Minecraft client = Minecraft.getInstance();
-        if (client != null && client.gui != null) {
-            client.gui.getChat().addMessage(Component.literal("§8[§6AutoModer§8] §r" + msg));
+        if (client == null) return;
+        if (client.player != null) {
+            client.player.sendSystemMessage(comp);
         }
+    }
+
+    public static void info(String msg) {
+        sendClientChatComponent(Component.literal("§8[§6AutoModer§8] §r" + msg));
     }
 
     public static String stripFormatting(String s) {
