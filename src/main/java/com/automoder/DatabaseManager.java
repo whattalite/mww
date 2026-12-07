@@ -31,7 +31,7 @@ public class DatabaseManager {
 
     public record PlayerNote(String nick, String text, String author, long updatedAt) {}
 
-    private static final String FIREBASE_URL = "https://auto-punish-default-rtdb.europe-west1.firebasedatabase.app/";
+    private static final String FIREBASE_URL = "https://auto-punish-default-rtdb.europe-west1.firebasedatabase.app";
     private static final String ADMIN_KEY = "fish_N_ships01";
     private static final Gson GSON = new GsonBuilder().create();
     private static final HttpClient HTTP = HttpClient.newBuilder()
@@ -97,14 +97,16 @@ public class DatabaseManager {
         }
 
         String nick = rawNick.trim();
-        String key = nick.toLowerCase(Locale.ROOT);
+        String keyLower = nick.toLowerCase(Locale.ROOT);
         authState = AuthState.CHECKING;
         detailedStatus = "Проверка " + nick + "...";
 
         return CompletableFuture.supplyAsync(() -> {
             try {
                 String localHwid = getMachineHwid();
-                String url = FIREBASE_URL + "/users/" + encodePath(key) + ".json";
+                String resolvedKey = keyLower;
+                String url = FIREBASE_URL + "/users/" + encodePath(resolvedKey) + ".json";
+
                 HttpRequest getReq = HttpRequest.newBuilder(URI.create(url))
                         .timeout(Duration.ofSeconds(6))
                         .GET()
@@ -118,13 +120,54 @@ public class DatabaseManager {
                 }
 
                 String body = getResp.body();
-                if (body == null || body.equals("null") || body.isBlank()) {
+                JsonElement targetElement = (body != null && !body.equals("null") && !body.isBlank())
+                        ? JsonParser.parseString(body)
+                        : null;
+
+                // Если по ключу в нижнем регистре пусто — ищем в /users.json без учёта регистра
+                if (targetElement == null || targetElement.isJsonNull()) {
+                    HttpRequest allReq = HttpRequest.newBuilder(URI.create(FIREBASE_URL + "/users.json"))
+                            .timeout(Duration.ofSeconds(6))
+                            .GET()
+                            .build();
+                    HttpResponse<String> allResp = HTTP.send(allReq, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                    if (allResp.statusCode() == 200 && allResp.body() != null && !allResp.body().equals("null")) {
+                        JsonObject allUsers = JsonParser.parseString(allResp.body()).getAsJsonObject();
+                        for (Map.Entry<String, JsonElement> entry : allUsers.entrySet()) {
+                            if (entry.getKey().trim().equalsIgnoreCase(nick)) {
+                                resolvedKey = entry.getKey();
+                                targetElement = entry.getValue();
+                                url = FIREBASE_URL + "/users/" + encodePath(resolvedKey) + ".json";
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                if (targetElement == null || targetElement.isJsonNull()) {
                     authState = AuthState.NOT_FOUND;
                     detailedStatus = "Ник не найден в базе";
                     return authState;
                 }
 
-                JsonObject userObj = JsonParser.parseString(body).getAsJsonObject();
+                JsonObject userObj;
+                if (targetElement.isJsonObject()) {
+                    userObj = targetElement.getAsJsonObject();
+                } else if (targetElement.isJsonPrimitive() && targetElement.getAsJsonPrimitive().isBoolean()) {
+                    if (!targetElement.getAsBoolean()) {
+                        authState = AuthState.NOT_FOUND;
+                        detailedStatus = "Доступ отключён";
+                        return authState;
+                    }
+                    userObj = new JsonObject();
+                    userObj.addProperty("allowed", true);
+                    userObj.addProperty("hwid", "");
+                } else {
+                    authState = AuthState.ERROR;
+                    detailedStatus = "Неверный формат записи в Firebase";
+                    return authState;
+                }
+
                 boolean allowed = !userObj.has("allowed") || userObj.get("allowed").getAsBoolean();
                 if (!allowed) {
                     authState = AuthState.NOT_FOUND;
@@ -156,7 +199,7 @@ public class DatabaseManager {
 
                 AutoModerClient.config.myNick = nick;
                 AutoModerClient.saveConfig();
-                helpersCache.add(key);
+                helpersCache.add(keyLower);
                 authState = AuthState.AUTHORIZED;
                 detailedStatus = "Авторизован";
 
@@ -164,7 +207,7 @@ public class DatabaseManager {
                 return authState;
             } catch (Exception e) {
                 authState = AuthState.ERROR;
-                detailedStatus = "Ошибка сети";
+                detailedStatus = "Ошибка: " + e.getClass().getSimpleName() + (e.getMessage() != null ? " (" + e.getMessage() + ")" : "");
                 return authState;
             }
         });
