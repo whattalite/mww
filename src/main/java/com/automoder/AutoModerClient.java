@@ -554,21 +554,37 @@ public class AutoModerClient implements ClientModInitializer {
     private static boolean lastListAlreadyRevoked = false;
     private static final Map<String, Long> recentAutoDonatorHandled = new ConcurrentHashMap<>();
 
-    // --- Авто 5.3 по подсети (/iphist) ---
-    private static class Pending53SubnetCheck {
+    // --- Авто 5.3: пассивный разбор авто-скана при входе -> /iphist только если >= 3 банов ---
+    private static class PassiveJoinScan53 {
         final String targetNick;
-        final Set<String> activeBannedSubnets = new HashSet<>();
-        final Set<String> observedSubnets = new HashSet<>();
-        final List<String> bannedNicksOnSubnet = new ArrayList<>();
+        final List<String> bannedNicks = new ArrayList<>();
         long deadlineMs;
 
-        Pending53SubnetCheck(String targetNick, long deadlineMs) {
+        PassiveJoinScan53(String targetNick, long deadlineMs) {
             this.targetNick = targetNick;
             this.deadlineMs = deadlineMs;
         }
     }
 
-    private static Pending53SubnetCheck pending53SubnetCheck = null;
+    private static class Iphist53Session {
+        final String primaryNick;
+        final List<String> accountsToCheck;
+        int currentIndex = 0;
+        String currentCheckingNick;
+        final Map<String, Set<String>> subnetToBannedNicks = new LinkedHashMap<>();
+        final Set<String> activeBannedSubnets = new LinkedHashSet<>();
+        long stepDeadlineMs;
+
+        Iphist53Session(String primaryNick, List<String> accountsToCheck) {
+            this.primaryNick = primaryNick;
+            this.accountsToCheck = accountsToCheck;
+        }
+    }
+
+    private static PassiveJoinScan53 activePassiveScan53 = null;
+    private static Iphist53Session activeIphist53Session = null;
+    private static final Queue<Iphist53Session> iphist53Queue = new ArrayDeque<>();
+    private static final Map<String, Long> recent53CheckedNicks = new ConcurrentHashMap<>();
 
     // --- Чит-радар (без Speed) ---
     private static class RadarTrack {
@@ -696,6 +712,18 @@ public class AutoModerClient implements ClientModInitializer {
                                                         String target = getString(ctx, "nick");
                                                         DatabaseManager.adminSetHelper(target, false);
                                                         info("§eИгрок §c" + target + " §eудалён из хелперов.");
+                                                        return 1;
+                                                    })))
+                                    .then(ClientCommands.literal("unlock")
+                                            .then(ClientCommands.argument("nick", word())
+                                                    .executes(ctx -> {
+                                                        if (!DatabaseManager.checkAdminKey(getString(ctx, "key"))) {
+                                                            info("§cНеверный админ-ключ.");
+                                                            return 1;
+                                                        }
+                                                        String target = getString(ctx, "nick");
+                                                        DatabaseManager.adminUnlockNick(target);
+                                                        info("§aОккупация ника §e" + target + " §aсброшена.");
                                                         return 1;
                                                     })))))
             );
@@ -1286,8 +1314,19 @@ public class AutoModerClient implements ClientModInitializer {
                 finalizeDonatorHistVerify();
             }
 
-            if (pending53SubnetCheck != null && now >= pending53SubnetCheck.deadlineMs) {
-                finalize53SubnetCheck();
+            if (activePassiveScan53 != null && now >= activePassiveScan53.deadlineMs) {
+                finalizePassiveJoinScan53(now);
+            }
+
+            if (activeIphist53Session != null && now >= activeIphist53Session.stepDeadlineMs) {
+                advanceIphist53Session(now);
+            }
+
+            if (activeIphist53Session == null && pendingAccountIpCheck == null && !iphist53Queue.isEmpty()) {
+                activeIphist53Session = iphist53Queue.poll();
+                if (activeIphist53Session != null) {
+                    advanceIphist53Session(now);
+                }
             }
 
             checkClipboard(client, now);
@@ -1305,6 +1344,7 @@ public class AutoModerClient implements ClientModInitializer {
             if (raw.isEmpty()) return;
 
             long now = System.currentTimeMillis();
+            String rawFormatted = getFormattedMessageText(message);
 
             if (activeCheatCheck != null && !activeCheatCheck.targetLeftServer) {
                 String lower = raw.toLowerCase(Locale.ROOT);
@@ -1328,9 +1368,15 @@ public class AutoModerClient implements ClientModInitializer {
                 return;
             }
 
-            if (pending53SubnetCheck != null && handle53SubnetChatLine(raw, now)) {
-                return;
+            if (config.enabled && DatabaseManager.isAuthorized() && config.autoCheck53) {
+                if (handlePassiveJoinScan53Line(raw, rawFormatted, now)) {
+                    return;
+                }
+                if (activeIphist53Session != null && handleIphist53ChatLine(raw, now)) {
+                    return;
+                }
             }
+
             if (pendingSpecialCheck != null && handleSpecialCheckChatLine(raw, now)) {
                 return;
             }
@@ -1349,14 +1395,6 @@ public class AutoModerClient implements ClientModInitializer {
                     DatabaseManager.PlayerNote note = DatabaseManager.getNote(joinedNick);
                     if (note != null) {
                         info("§d[Заметка] §e" + note.nick() + "§7: §f" + note.text() + " §8(от " + note.author() + ")");
-                    }
-
-                    if (config.enabled && DatabaseManager.isAuthorized() && config.autoCheck53) {
-                        if (!isSystemOrStaffIssuer("", joinedNick) && !isIgnoredTestNick(joinedNick)
-                                && pending53SubnetCheck == null && pendingAccountIpCheck == null) {
-                            pending53SubnetCheck = new Pending53SubnetCheck(joinedNick, now + 2400L);
-                            enqueueCommand("iphist " + joinedNick);
-                        }
                     }
                 }
             }
@@ -2309,7 +2347,7 @@ public class AutoModerClient implements ClientModInitializer {
     }
 
     // =========================================================================
-    // АВТО 5.3 ПО ПОДСЕТИ IP (/IPHIST) + БУФЕР СКАНИРОВАНИЯ
+    // АВТО 5.3: ПАССИВНЫЙ СБОР АВТО-СКАНА ПРИ ВХОДЕ -> /IPHIST ОТ 3 БАНОВ
     // =========================================================================
 
     private boolean tryStart53FromScanText(String text) {
@@ -2327,52 +2365,175 @@ public class AutoModerClient implements ClientModInitializer {
         return true;
     }
 
-    private boolean handle53SubnetChatLine(String raw, long now) {
-        Pending53SubnetCheck c = pending53SubnetCheck;
-        if (c == null) return false;
+    private static String getFormattedMessageText(Component message) {
+        StringBuilder sb = new StringBuilder();
+        message.visit((style, text) -> {
+            if (text != null && !text.isEmpty()) {
+                if (style.getColor() != null) {
+                    sb.append(String.format("§#%06x", style.getColor().getValue()));
+                }
+                sb.append(text);
+            }
+            return Optional.empty();
+        }, Style.EMPTY);
+        String visited = sb.toString();
+        return visited.isEmpty() ? message.getString() : visited;
+    }
 
-        String lower = raw.toLowerCase(Locale.ROOT);
-        if (lower.contains("iphist") || lower.contains("история ip") || lower.contains("адрес")
-                || IP_OCTETS_PATTERN.matcher(raw).find() || lower.startsWith("- ")) {
-            ignoreListParsingUntilMs = now + 1200L;
-            c.deadlineMs = now + 850L;
+    private static boolean isBannedAltColorHex(String hex6) {
+        try {
+            int rgb = Integer.parseInt(hex6, 16);
+            int r = (rgb >> 16) & 0xFF;
+            int g = (rgb >> 8) & 0xFF;
+            int b = rgb & 0xFF;
+            return r >= 150 && g <= 130 && b <= 110;
+        } catch (NumberFormatException e) {
+            return false;
+        }
+    }
 
-            Matcher ipM = IP_OCTETS_PATTERN.matcher(raw);
-            if (ipM.find()) {
-                String subnet24 = ipM.group(1);
-                c.observedSubnets.add(subnet24);
+    private boolean handlePassiveJoinScan53Line(String raw, String rawFormatted, long now) {
+        Matcher scanM = SCAN_PLAYER_HEADER_PATTERN.matcher(raw);
+        if (scanM.find()) {
+            if (activePassiveScan53 != null) {
+                finalizePassiveJoinScan53(now);
+            }
+            String scannedNick = scanM.group(1);
+            ignoreListParsingUntilMs = now + 2200L;
 
-                if (lower.contains("забанен") && lower.contains("[активен]")) {
-                    c.activeBannedSubnets.add(subnet24);
-                    Matcher nickM = Pattern.compile("^\\s*-\\s*([" + NICK_CHARS + "]{2,24})\\s+").matcher(raw);
-                    if (nickM.find()) {
-                        String altNick = nickM.group(1);
-                        if (!c.bannedNicksOnSubnet.contains(altNick)) {
-                            c.bannedNicksOnSubnet.add(altNick);
-                        }
-                    }
+            if (!isSystemOrStaffIssuer("", scannedNick) && !isIgnoredTestNick(scannedNick)) {
+                activePassiveScan53 = new PassiveJoinScan53(scannedNick, now + 850L);
+            }
+            return false;
+        }
+
+        if (activePassiveScan53 != null) {
+            if (CHAT_MSG_PATTERN.matcher(raw).find() || raw.contains("зашел на сервер") || raw.contains("зашёл на сервер")) {
+                finalizePassiveJoinScan53(now);
+                return false;
+            }
+
+            ignoreListParsingUntilMs = now + 1500L;
+            activePassiveScan53.deadlineMs = now + 700L;
+
+            Matcher segM = Pattern.compile("(?:§#([0-9a-fA-F]{6})|§([0-9a-fA-F]))([^§,\\[\\]\\s]+)").matcher(rawFormatted);
+            while (segM.find()) {
+                String hex = segM.group(1);
+                String legacyCode = segM.group(2);
+                String token = segM.group(3).trim();
+
+                if (token.length() < 2 || token.matches("\\d{2}:\\d{2}:\\d{2}")) continue;
+
+                boolean isBannedColor = false;
+                if (hex != null) {
+                    isBannedColor = isBannedAltColorHex(hex);
+                } else if (legacyCode != null) {
+                    char code = Character.toLowerCase(legacyCode.charAt(0));
+                    isBannedColor = (code == 'c' || code == '4' || code == '6');
+                }
+
+                if (isBannedColor && !activePassiveScan53.bannedNicks.contains(token)) {
+                    activePassiveScan53.bannedNicks.add(token);
                 }
             }
-            return true;
         }
         return false;
     }
 
-    private void finalize53SubnetCheck() {
-        Pending53SubnetCheck c = pending53SubnetCheck;
-        pending53SubnetCheck = null;
-        if (c == null) return;
+    private void finalizePassiveJoinScan53(long now) {
+        PassiveJoinScan53 scan = activePassiveScan53;
+        activePassiveScan53 = null;
+        if (scan == null) return;
 
-        for (String subnet : c.observedSubnets) {
-            if (c.activeBannedSubnets.contains(subnet)) {
-                String altInfo = c.bannedNicksOnSubnet.isEmpty() ? subnet + ".*" : String.join(", ", c.bannedNicksOnSubnet) + " (" + subnet + ".*)";
-                String cmd = "ban " + c.targetNick + " 7d 5.3 (обход по подсети " + subnet + ".*)";
-                info("§c[Авто 5.3] §7У §e" + c.targetNick + " §7совпадение подсети §e" + altInfo + " §7с активным баном!");
-                incrementBanStat();
-                recordActionLog(c.targetNick, "5.3", "/" + cmd);
-                enqueueCommand(cmd);
-                return;
+        if (scan.bannedNicks.size() < 3) {
+            return;
+        }
+
+        String keyLower = scan.targetNick.toLowerCase(Locale.ROOT);
+        Long last = recent53CheckedNicks.get(keyLower);
+        if (last != null && (now - last) < 120_000L) {
+            return;
+        }
+        recent53CheckedNicks.put(keyLower, now);
+
+        List<String> toCheck = new ArrayList<>();
+        toCheck.add(scan.targetNick);
+        for (String bannedNick : scan.bannedNicks) {
+            if (!bannedNick.equalsIgnoreCase(scan.targetNick) && !toCheck.contains(bannedNick)) {
+                toCheck.add(bannedNick);
             }
+            if (toCheck.size() >= 6) break;
+        }
+
+        info("§e[Авто 5.3] §7У §e" + scan.targetNick + " §7найдено §c" + scan.bannedNicks.size()
+                + " §7забаненных аккаунтов — проверяю §b/iphist§7...");
+        iphist53Queue.offer(new Iphist53Session(scan.targetNick, toCheck));
+    }
+
+    private void advanceIphist53Session(long now) {
+        Iphist53Session s = activeIphist53Session;
+        if (s == null) return;
+
+        if (s.currentIndex >= s.accountsToCheck.size()) {
+            activeIphist53Session = null;
+            finalizeIphist53Session(s);
+            return;
+        }
+
+        s.currentCheckingNick = s.accountsToCheck.get(s.currentIndex++);
+        s.stepDeadlineMs = now + 2200L;
+        ignoreListParsingUntilMs = now + 2400L;
+        enqueueCommand("iphist " + s.currentCheckingNick);
+    }
+
+    private boolean handleIphist53ChatLine(String raw, long now) {
+        Iphist53Session s = activeIphist53Session;
+        if (s == null) return false;
+
+        String lower = raw.toLowerCase(Locale.ROOT);
+        Matcher ipM = IP_OCTETS_PATTERN.matcher(raw);
+        if (ipM.find()) {
+            String subnet24 = ipM.group(1) + ".";
+            s.stepDeadlineMs = now + 900L;
+            ignoreListParsingUntilMs = now + 1200L;
+
+            boolean isBannedLine = lower.contains("забанен") || lower.contains("бан");
+            boolean isActiveBan = lower.contains("активен") || lower.contains("active");
+
+            if (isBannedLine) {
+                s.subnetToBannedNicks
+                        .computeIfAbsent(subnet24, k -> new LinkedHashSet<>())
+                        .add(s.currentCheckingNick);
+                if (isActiveBan) {
+                    s.activeBannedSubnets.add(subnet24);
+                }
+            }
+        }
+        return false;
+    }
+
+    private void finalizeIphist53Session(Iphist53Session s) {
+        String matchedSubnet = null;
+        int matchedCount = 0;
+
+        for (Map.Entry<String, Set<String>> entry : s.subnetToBannedNicks.entrySet()) {
+            int count = entry.getValue().size();
+            if (count >= 3 || (s.activeBannedSubnets.contains(entry.getKey()) && count >= 2)) {
+                matchedSubnet = entry.getKey();
+                matchedCount = count;
+                break;
+            }
+        }
+
+        if (matchedSubnet != null) {
+            String cmd = "ban " + s.primaryNick + " 7d 5.3";
+            info("§c[Авто 5.3] §7Подтверждена общая подсеть §e" + matchedSubnet + "* §7(забаненных аккаунтов: §c"
+                    + matchedCount + "§7) → §c/" + cmd);
+            incrementBanStat();
+            recordActionLog(s.primaryNick, "5.3 (подсеть " + matchedSubnet + "*)", "/" + cmd);
+            enqueueCommand(cmd);
+        } else {
+            info("§7[Авто 5.3] §8Проверка /iphist для §7" + s.primaryNick + " §8завершена: совпадений по подсети для 5.3 недостаточно.");
         }
     }
 
