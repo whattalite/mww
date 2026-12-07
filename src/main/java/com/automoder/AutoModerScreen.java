@@ -1,6 +1,6 @@
 package com.automoder;
 
-import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
@@ -283,13 +283,13 @@ public class AutoModerScreen extends Screen {
     }
 
     @Override
-    public void renderBackground(GuiGraphics ctx, int mouseX, int mouseY, float delta) {
+    public void extractBackground(GuiGraphicsExtractor ctx, int mouseX, int mouseY, float delta) {
         ctx.fill(0, 0, this.width, this.height, 0x44000000);
     }
 
     @Override
-    public void render(GuiGraphics ctx, int mouseX, int mouseY, float delta) {
-        this.renderBackground(ctx, mouseX, mouseY, delta);
+    public void extractRenderState(GuiGraphicsExtractor ctx, int mouseX, int mouseY, float delta) {
+        this.extractBackground(ctx, mouseX, mouseY, delta);
         AutoModerClient.ensureStatsPeriodCurrent();
 
         ctx.fill(winX, winY, winX + winW, winY + winH, 0xB80B0F17);
@@ -301,18 +301,18 @@ public class AutoModerScreen extends Screen {
         ctx.fill(winX + 1, winY + 1, winX + sidebarW, winY + winH - 1, 0xC8111622);
         ctx.fill(winX + sidebarW, winY + 1, winX + sidebarW + 1, winY + winH - 1, 0x991E293B);
 
-        ctx.drawString(this.font, "§b■ §fAutoModer", winX + 10, winY + 8, 0xFFFFFFFF, true);
+        ctx.text(this.font, "§b■ §fAutoModer", winX + 10, winY + 8, 0xFFFFFFFF, true);
 
         String nick = (AutoModerClient.config.myNick != null && !AutoModerClient.config.myNick.isBlank())
                 ? AutoModerClient.config.myNick : "Не привязан";
         String accessStr = DatabaseManager.isAuthorized() ? "§aДоступ: ОК" : "§cДоступ: НЕТ";
-        ctx.drawString(this.font, "§a● §f" + nick, winX + 8, winY + winH - 22, 0xFFFFFFFF, true);
-        ctx.drawString(this.font, accessStr, winX + 16, winY + winH - 12, 0xFF94A3B8, false);
+        ctx.text(this.font, "§a● §f" + nick, winX + 8, winY + winH - 22, 0xFFFFFFFF, true);
+        ctx.text(this.font, accessStr, winX + 16, winY + winH - 12, 0xFF94A3B8, false);
 
         int contentX = winX + sidebarW + 10;
         int contentY = winY + headerH + 8;
         int contentW = winW - sidebarW - 18;
-        ctx.drawString(this.font, "§f" + currentTab.title, contentX, winY + 9, 0xFFFFFFFF, true);
+        ctx.text(this.font, "§f" + currentTab.title, contentX, winY + 9, 0xFFFFFFFF, true);
         ctx.fill(contentX, winY + headerH, winX + winW - 8, winY + headerH + 1, 0x991E293B);
 
         if (currentTab == Tab.HOME) {
@@ -333,52 +333,52 @@ public class AutoModerScreen extends Screen {
             renderRulesTab(ctx, contentX, contentY, contentW);
         }
 
-        super.render(ctx, mouseX, mouseY, delta);
+        super.extractRenderState(ctx, mouseX, mouseY, delta);
     }
 
-    private void renderHomeTab(GuiGraphics ctx, int x, int y, int w) {
+    private void renderHomeTab(GuiGraphicsExtractor ctx, int x, int y, int w) {
         drawCard(ctx, x, y, w, 38);
-        ctx.drawString(this.font, "§fСтатус базы данных", x + 8, y + 6, 0xFFFFFFFF, true);
+        ctx.text(this.font, "§fСтатус базы данных", x + 8, y + 6, 0xFFFFFFFF, true);
         String dbStatus = DatabaseManager.isAuthorized()
                 ? "§aАвторизован (" + AutoModerClient.config.myNick + ")"
                 : "§cНе авторизован (" + DatabaseManager.getDetailedStatus() + ")";
-        ctx.drawString(this.font, dbStatus, x + 8, y + 20, 0xFFFFFFFF, false);
+        ctx.text(this.font, dbStatus, x + 8, y + 20, 0xFFFFFFFF, false);
 
         int cardY = y + 44;
         int gap = 6;
         int cardW = (w - gap * 2) / 3;
 
         drawCard(ctx, x, cardY, cardW, 36);
-        ctx.drawString(this.font, "§bСегодня", x + 8, cardY + 6, 0xFFFFFFFF, true);
-        ctx.drawString(this.font, "§7Б:§c" + AutoModerClient.config.dailyBans + " §7М:§e" + AutoModerClient.config.dailyMutes + " §7П:§b" + AutoModerClient.config.dailyChecks, x + 8, cardY + 20, 0xFF94A3B8, false);
+        ctx.text(this.font, "§bСегодня", x + 8, cardY + 6, 0xFFFFFFFF, true);
+        ctx.text(this.font, "§7Б:§c" + AutoModerClient.config.dailyBans + " §7М:§e" + AutoModerClient.config.dailyMutes + " §7П:§b" + AutoModerClient.config.dailyChecks, x + 8, cardY + 20, 0xFF94A3B8, false);
 
         drawCard(ctx, x + cardW + gap, cardY, cardW, 36);
-        ctx.drawString(this.font, "§eНеделя", x + cardW + gap + 8, cardY + 6, 0xFFFFFFFF, true);
-        ctx.drawString(this.font, "§7Б:§c" + AutoModerClient.config.weeklyBans + " §7М:§e" + AutoModerClient.config.weeklyMutes + " §7П:§b" + AutoModerClient.config.weeklyChecks, x + cardW + gap + 8, cardY + 20, 0xFF94A3B8, false);
+        ctx.text(this.font, "§eНеделя", x + cardW + gap + 8, cardY + 6, 0xFFFFFFFF, true);
+        ctx.text(this.font, "§7Б:§c" + AutoModerClient.config.weeklyBans + " §7М:§e" + AutoModerClient.config.weeklyMutes + " §7П:§b" + AutoModerClient.config.weeklyChecks, x + cardW + gap + 8, cardY + 20, 0xFF94A3B8, false);
 
         drawCard(ctx, x + (cardW + gap) * 2, cardY, cardW, 36);
-        ctx.drawString(this.font, "§6Клавиши", x + (cardW + gap) * 2 + 8, cardY + 6, 0xFFFFFFFF, true);
-        ctx.drawString(this.font, "§7" + AutoModerClient.getMenuKeyName() + " / " + AutoModerClient.getToggleKeyName(), x + (cardW + gap) * 2 + 8, cardY + 20, 0xFF94A3B8, false);
+        ctx.text(this.font, "§6Клавиши", x + (cardW + gap) * 2 + 8, cardY + 6, 0xFFFFFFFF, true);
+        ctx.text(this.font, "§7" + AutoModerClient.getMenuKeyName() + " / " + AutoModerClient.getToggleKeyName(), x + (cardW + gap) * 2 + 8, cardY + 20, 0xFF94A3B8, false);
 
         int modY = cardY + 42;
         int modH = (winY + winH - 34) - modY;
         drawCard(ctx, x, modY, w, modH);
-        ctx.drawString(this.font, "§fАктивные модули", x + 8, modY + 7, 0xFFFFFFFF, true);
+        ctx.text(this.font, "§fАктивные модули", x + 8, modY + 7, 0xFFFFFFFF, true);
 
         int ly = modY + 21;
-        ctx.drawString(this.font, "§a✔ §fАвто-Дон (" + (AutoModerClient.config.autoPunishDonators ? "§aВКЛ" : "§cВЫКЛ") + "§f) + мгновенный бан при копировании из чата", x + 8, ly, 0xFFE2E8F0, false);
+        ctx.text(this.font, "§a✔ §fАвто-Дон (" + (AutoModerClient.config.autoPunishDonators ? "§aВКЛ" : "§cВЫКЛ") + "§f) + мгновенный бан при копировании из чата", x + 8, ly, 0xFFE2E8F0, false);
         ly += 13;
-        ctx.drawString(this.font, "§a✔ §f5.3 Авто + Буфер + /ipcheck <ник> (передача ≥ 400 км)", x + 8, ly, 0xFFE2E8F0, false);
+        ctx.text(this.font, "§a✔ §f5.3 Авто + Буфер + /ipcheck <ник> (передача ≥ 400 км)", x + 8, ly, 0xFFE2E8F0, false);
         ly += 13;
-        ctx.drawString(this.font, "§a✔ §fПроверка /ww + Чит-радар (" + (AutoModerClient.config.cheatRadarEnabled ? "§aВКЛ" : "§cВЫКЛ") + "§f)", x + 8, ly, 0xFFE2E8F0, false);
+        ctx.text(this.font, "§a✔ §fПроверка /ww + Чит-радар (" + (AutoModerClient.config.cheatRadarEnabled ? "§aВКЛ" : "§cВЫКЛ") + "§f)", x + 8, ly, 0xFFE2E8F0, false);
         ly += 13;
         int notesCount = DatabaseManager.getAllNotesSnapshot().size();
-        ctx.drawString(this.font, "§a✔ §fЗаметок: " + notesCount + " • /note, /delnote, /notes, /qq", x + 8, ly, 0xFFE2E8F0, false);
+        ctx.text(this.font, "§a✔ §fЗаметок: " + notesCount + " • /note, /delnote, /notes, /qq", x + 8, ly, 0xFFE2E8F0, false);
     }
 
-    private void renderCheck51Tab(GuiGraphics ctx, int x, int y, int w) {
+    private void renderCheck51Tab(GuiGraphicsExtractor ctx, int x, int y, int w) {
         drawCard(ctx, x, y, w, 54);
-        ctx.drawString(this.font, "§fВызов игрока на проверку читов (/ww <ник>)", x + 8, y + 7, 0xFFFFFFFF, true);
+        ctx.text(this.font, "§fВызов игрока на проверку читов (/ww <ник>)", x + 8, y + 7, 0xFFFFFFFF, true);
 
         if (AutoModerClient.activeCheatCheck != null) {
             AutoModerClient.ActiveCheatCheck chk = AutoModerClient.activeCheatCheck;
@@ -386,123 +386,123 @@ public class AutoModerScreen extends Screen {
             String timer = String.format("%02d:%02d", remSec / 60L, remSec % 60L);
 
             drawCard(ctx, x, y + 60, w, 54);
-            ctx.drawString(this.font, "§6Активная проверка: §e" + chk.targetNick + "  §7|  Таймер: §c" + timer, x + 8, y + 68, 0xFFFFFFFF, true);
+            ctx.text(this.font, "§6Активная проверка: §e" + chk.targetNick + "  §7|  Таймер: §c" + timer, x + 8, y + 68, 0xFFFFFFFF, true);
         } else {
             drawCard(ctx, x, y + 60, w, 36);
-            ctx.drawString(this.font, "§7Активных проверок нет. Введите ник выше или /ww <ник>.", x + 8, y + 72, 0xFF94A3B8, false);
+            ctx.text(this.font, "§7Активных проверок нет. Введите ник выше или /ww <ник>.", x + 8, y + 72, 0xFF94A3B8, false);
         }
     }
 
-    private void renderIpCheckTab(GuiGraphics ctx, int x, int y, int w) {
+    private void renderIpCheckTab(GuiGraphicsExtractor ctx, int x, int y, int w) {
         drawCard(ctx, x, y, w, (winY + winH - 12) - y);
-        ctx.drawString(this.font, "§fПроверка аккаунта на передачу (/ipcheck <ник>)", x + 8, y + 7, 0xFFFFFFFF, true);
+        ctx.text(this.font, "§fПроверка аккаунта на передачу (/ipcheck <ник>)", x + 8, y + 7, 0xFFFFFFFF, true);
 
         int ty = y + 54;
-        ctx.drawString(this.font, "§7Алгоритм работы:", x + 8, ty, 0xFFE2E8F0, true);
+        ctx.text(this.font, "§7Алгоритм работы:", x + 8, ty, 0xFFE2E8F0, true);
         ty += 14;
-        ctx.drawString(this.font, "§b1. §7Выполняет §f/alts <ник> §7и листает страницы §f/iphist <ник>§7.", x + 8, ty, 0xFF94A3B8, false);
+        ctx.text(this.font, "§b1. §7Выполняет §f/alts <ник> §7и листает страницы §f/iphist <ник>§7.", x + 8, ty, 0xFF94A3B8, false);
         ty += 13;
-        ctx.drawString(this.font, "§b2. §7Выбирает основной не-VPN IP (где счётчик §fxN > 1§7).", x + 8, ty, 0xFF94A3B8, false);
+        ctx.text(this.font, "§b2. §7Выбирает основной не-VPN IP (где счётчик §fxN > 1§7).", x + 8, ty, 0xFF94A3B8, false);
         ty += 13;
-        ctx.drawString(this.font, "§b3. §7Пробивает города через 2IP / GeoIP после каждой страницы.", x + 8, ty, 0xFF94A3B8, false);
+        ctx.text(this.font, "§b3. §7Пробивает города через 2IP / GeoIP после каждой страницы.", x + 8, ty, 0xFF94A3B8, false);
         ty += 13;
-        ctx.drawString(this.font, "§b4. §7Как только найден вход §c≥ 400 км §7— сразу останавливается.", x + 8, ty, 0xFF94A3B8, false);
+        ctx.text(this.font, "§b4. §7Как только найден вход §c≥ 400 км §7— сразу останавливается.", x + 8, ty, 0xFF94A3B8, false);
     }
 
-    private void renderStatsTab(GuiGraphics ctx, int x, int y, int w) {
+    private void renderStatsTab(GuiGraphicsExtractor ctx, int x, int y, int w) {
         int colGap = 8;
         int colW = (w - colGap) / 2;
         int cardH = (winY + winH - 36) - y;
 
         drawCard(ctx, x, y, colW, cardH);
-        ctx.drawString(this.font, "§b§lЗа день", x + 8, y + 7, 0xFFFFFFFF, true);
-        ctx.drawString(this.font, "§7Дата: §f" + AutoModerClient.config.statsDayKey, x + 8, y + 20, 0xFF94A3B8, false);
+        ctx.text(this.font, "§b§lЗа день", x + 8, y + 7, 0xFFFFFFFF, true);
+        ctx.text(this.font, "§7Дата: §f" + AutoModerClient.config.statsDayKey, x + 8, y + 20, 0xFF94A3B8, false);
         ctx.fill(x + 8, y + 31, x + colW - 8, y + 32, 0x881E293B);
 
         int dy = y + 38;
-        ctx.drawString(this.font, "§7Онлайн: §a" + AutoModerClient.formatDurationRussian(AutoModerClient.config.dailyPlaytimeMs), x + 8, dy, 0xFFE2E8F0, false);
+        ctx.text(this.font, "§7Онлайн: §a" + AutoModerClient.formatDurationRussian(AutoModerClient.config.dailyPlaytimeMs), x + 8, dy, 0xFFE2E8F0, false);
         dy += 15;
-        ctx.drawString(this.font, "§7Банов: §c" + AutoModerClient.config.dailyBans, x + 8, dy, 0xFFE2E8F0, false);
+        ctx.text(this.font, "§7Банов: §c" + AutoModerClient.config.dailyBans, x + 8, dy, 0xFFE2E8F0, false);
         dy += 15;
-        ctx.drawString(this.font, "§7Мутов: §e" + AutoModerClient.config.dailyMutes, x + 8, dy, 0xFFE2E8F0, false);
+        ctx.text(this.font, "§7Мутов: §e" + AutoModerClient.config.dailyMutes, x + 8, dy, 0xFFE2E8F0, false);
         dy += 15;
-        ctx.drawString(this.font, "§7Проверок 5.1: §b" + AutoModerClient.config.dailyChecks, x + 8, dy, 0xFFE2E8F0, false);
+        ctx.text(this.font, "§7Проверок 5.1: §b" + AutoModerClient.config.dailyChecks, x + 8, dy, 0xFFE2E8F0, false);
 
         int rx = x + colW + colGap;
         drawCard(ctx, rx, y, colW, cardH);
-        ctx.drawString(this.font, "§e§lЗа неделю", rx + 8, y + 7, 0xFFFFFFFF, true);
-        ctx.drawString(this.font, "§7С пн: §f" + AutoModerClient.config.statsWeekKey, rx + 8, y + 20, 0xFF94A3B8, false);
+        ctx.text(this.font, "§e§lЗа неделю", rx + 8, y + 7, 0xFFFFFFFF, true);
+        ctx.text(this.font, "§7С пн: §f" + AutoModerClient.config.statsWeekKey, rx + 8, y + 20, 0xFF94A3B8, false);
         ctx.fill(rx + 8, y + 31, rx + colW - 8, y + 32, 0x881E293B);
 
         int wy = y + 38;
-        ctx.drawString(this.font, "§7Онлайн: §a" + AutoModerClient.formatDurationRussian(AutoModerClient.config.weeklyPlaytimeMs), rx + 8, wy, 0xFFE2E8F0, false);
+        ctx.text(this.font, "§7Онлайн: §a" + AutoModerClient.formatDurationRussian(AutoModerClient.config.weeklyPlaytimeMs), rx + 8, wy, 0xFFE2E8F0, false);
         wy += 15;
-        ctx.drawString(this.font, "§7Банов: §c" + AutoModerClient.config.weeklyBans, rx + 8, wy, 0xFFE2E8F0, false);
+        ctx.text(this.font, "§7Банов: §c" + AutoModerClient.config.weeklyBans, rx + 8, wy, 0xFFE2E8F0, false);
         wy += 15;
-        ctx.drawString(this.font, "§7Мутов: §e" + AutoModerClient.config.weeklyMutes, rx + 8, wy, 0xFFE2E8F0, false);
+        ctx.text(this.font, "§7Мутов: §e" + AutoModerClient.config.weeklyMutes, rx + 8, wy, 0xFFE2E8F0, false);
         wy += 15;
-        ctx.drawString(this.font, "§7Проверок 5.1: §b" + AutoModerClient.config.weeklyChecks, rx + 8, wy, 0xFFE2E8F0, false);
+        ctx.text(this.font, "§7Проверок 5.1: §b" + AutoModerClient.config.weeklyChecks, rx + 8, wy, 0xFFE2E8F0, false);
     }
 
-    private void renderNotesTab(GuiGraphics ctx, int x, int y, int w) {
+    private void renderNotesTab(GuiGraphicsExtractor ctx, int x, int y, int w) {
         drawCard(ctx, x, y, w, (winY + winH - 12) - y);
-        ctx.drawString(this.font, "§fОбщие заметки (/note <ник> <текст>, /delnote, /notes):", x + 8, y + 7, 0xFFFFFFFF, true);
+        ctx.text(this.font, "§fОбщие заметки (/note <ник> <текст>, /delnote, /notes):", x + 8, y + 7, 0xFFFFFFFF, true);
 
         Collection<DatabaseManager.PlayerNote> notes = DatabaseManager.getAllNotesSnapshot();
         int ny = y + 48;
         if (notes.isEmpty()) {
-            ctx.drawString(this.font, "§7Список заметок пока пуст.", x + 8, ny, 0xFF94A3B8, false);
+            ctx.text(this.font, "§7Список заметок пока пуст.", x + 8, ny, 0xFF94A3B8, false);
         } else {
             int shown = 0;
             for (DatabaseManager.PlayerNote n : notes) {
                 if (shown >= 8) break;
-                ctx.drawString(this.font, "§d• §e" + n.nick() + "§7: §f" + n.text() + " §8(" + n.author() + ")", x + 8, ny, 0xFFE2E8F0, false);
+                ctx.text(this.font, "§d• §e" + n.nick() + "§7: §f" + n.text() + " §8(" + n.author() + ")", x + 8, ny, 0xFFE2E8F0, false);
                 ny += 13;
                 shown++;
             }
         }
     }
 
-    private void renderSettingsTab(GuiGraphics ctx, int x, int y, int w) {
+    private void renderSettingsTab(GuiGraphicsExtractor ctx, int x, int y, int w) {
         drawCard(ctx, x, y, w, (winY + winH - 12) - y);
     }
 
-    private void renderLogsTab(GuiGraphics ctx, int x, int y, int w) {
+    private void renderLogsTab(GuiGraphicsExtractor ctx, int x, int y, int w) {
         drawCard(ctx, x, y, w, (winY + winH - 12) - y);
-        ctx.drawString(this.font, "§fПоследние действия мода:", x + 8, y + 7, 0xFFFFFFFF, true);
+        ctx.text(this.font, "§fПоследние действия мода:", x + 8, y + 7, 0xFFFFFFFF, true);
 
         int ly = y + 22;
         synchronized (AutoModerClient.actionLogs) {
             if (AutoModerClient.actionLogs.isEmpty()) {
-                ctx.drawString(this.font, "§7Лог действий пока пуст.", x + 8, ly, 0xFF94A3B8, false);
+                ctx.text(this.font, "§7Лог действий пока пуст.", x + 8, ly, 0xFF94A3B8, false);
             } else {
                 int max = Math.min(10, AutoModerClient.actionLogs.size());
                 for (int i = 0; i < max; i++) {
                     AutoModerClient.ActionLogEntry e = AutoModerClient.actionLogs.get(i);
-                    ctx.drawString(this.font, "§8[" + e.time() + "] §e" + e.nick() + " §c[" + e.rule() + "] §7→ §f" + e.command(), x + 8, ly, 0xFFE2E8F0, false);
+                    ctx.text(this.font, "§8[" + e.time() + "] §e" + e.nick() + " §c[" + e.rule() + "] §7→ §f" + e.command(), x + 8, ly, 0xFFE2E8F0, false);
                     ly += 13;
                 }
             }
         }
     }
 
-    private void renderRulesTab(GuiGraphics ctx, int x, int y, int w) {
+    private void renderRulesTab(GuiGraphicsExtractor ctx, int x, int y, int w) {
         drawCard(ctx, x, y, w, (winY + winH - 12) - y);
         int ry = y + 7;
-        ctx.drawText(this.font, "§fЗапрещённые пункты для донатеров (Авто-Дон):", x + 8, ry, 0xFFFFFFFF, true);
+        ctx.text(this.font, "§fЗапрещённые пункты для донатеров (Авто-Дон):", x + 8, ry, 0xFFFFFFFF, true);
         ry += 15;
-        ctx.drawString(this.font, "§eВсе: §f1.0 – 5.0 (запрещены полностью)", x + 8, ry, 0xFFE2E8F0, false);
+        ctx.text(this.font, "§eВсе: §f1.0 – 5.0 (запрещены полностью)", x + 8, ry, 0xFFE2E8F0, false);
         ry += 14;
-        ctx.drawString(this.font, "§cБан (5.12, 4h): §f5.2–5.4, 5.17, 5.19, 6.1, 6.4, 7.1–7.3, 8.2", x + 8, ry, 0xFFE2E8F0, false);
+        ctx.text(this.font, "§cБан (5.12, 4h): §f5.2–5.4, 5.17, 5.19, 6.1, 6.4, 7.1–7.3, 8.2", x + 8, ry, 0xFFE2E8F0, false);
         ry += 14;
-        ctx.drawString(this.font, "§6Мут (5.13, 2h): §f5.1–5.10, 5.12–5.16, 5.18–5.19, 6.2–6.4, 7.4–10.0", x + 8, ry, 0xFFE2E8F0, false);
+        ctx.text(this.font, "§6Мут (5.13, 2h): §f5.1–5.10, 5.12–5.16, 5.18–5.19, 6.2–6.4, 7.4–10.0", x + 8, ry, 0xFFE2E8F0, false);
         ry += 14;
-        ctx.drawString(this.font, "§bКик (5.14, 1h) / Варн (5.15, 30m): §f5.1–5.7, 5.9–5.10, 5.12–5.19, 6.1–10.0", x + 8, ry, 0xFFE2E8F0, false);
+        ctx.text(this.font, "§bКик (5.14, 1h) / Варн (5.15, 30m): §f5.1–5.7, 5.9–5.10, 5.12–5.19, 6.1–10.0", x + 8, ry, 0xFFE2E8F0, false);
         ry += 18;
-        ctx.drawString(this.font, "§aКоманды: §f/ipcheck, /note, /delnote, /notes, /qq, /ww, /wwban", x + 8, ry, 0xFF94A3B8, false);
+        ctx.text(this.font, "§aКоманды: §f/ipcheck, /note, /delnote, /notes, /qq, /ww, /wwban", x + 8, ry, 0xFF94A3B8, false);
     }
 
-    private void drawCard(GuiGraphics ctx, int x, int y, int w, int h) {
+    private void drawCard(GuiGraphicsExtractor ctx, int x, int y, int w, int h) {
         ctx.fill(x, y, x + w, y + h, 0x77131926);
         ctx.fill(x, y, x + w, y + 1, 0x881E293B);
         ctx.fill(x, y + h - 1, x + w, y + h, 0x881E293B);
